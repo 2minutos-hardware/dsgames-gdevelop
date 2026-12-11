@@ -437,6 +437,7 @@ const PreferencesDialog = ({
     setIsAlwaysOnTopInPreview,
     setEventsSheetCancelInlineParameter,
     setShowExperimentalExtensions,
+    setShowExtensionChangesToKeepOnUpdate,
     setShowInAppTutorialDeveloperMode,
     setOpenDiagnosticReportAutomatically,
     setBlockPreviewAndExportOnDiagnosticErrors,
@@ -1043,7 +1044,7 @@ const PreferencesDialog = ({
             {
               id: 'take-screenshot-on-preview',
               label: i18n._(
-                t`Take a screenshot in previews for the game dashboard and gd.games`
+                t`Take a screenshot and record a video in previews for the game dashboard and gd.games`
               ),
               renderControl: () =>
                 renderToggle(
@@ -1125,6 +1126,11 @@ const PreferencesDialog = ({
                   !is3DRenderingSupported
                 ),
             },
+            // DSGAMES: no "real-time 2D scene editor" toggle. Like the "3D"
+            // mode removed from the scene editor toolbar (see
+            // SceneEditor/MosaicEditorsDisplay/Toolbar.js), it runs the game
+            // in an iframe that needs a root-scoped service worker, already
+            // claimed by DSGAMES's own push-notification worker.
           ],
           renderFooter: () =>
             !is3DRenderingSupported ? (
@@ -1286,6 +1292,17 @@ const PreferencesDialog = ({
                 renderToggle(
                   values.showExperimentalExtensions,
                   setShowExperimentalExtensions
+                ),
+            },
+            {
+              id: 'show-extension-changes-to-keep-on-update',
+              label: i18n._(
+                t`Let me keep some of my changes when updating or importing again an extension`
+              ),
+              renderControl: () =>
+                renderToggle(
+                  values.showExtensionChangesToKeepOnUpdate,
+                  setShowExtensionChangesToKeepOnUpdate
                 ),
             },
           ],

@@ -219,6 +219,7 @@ describe('DSGAMES fork', () => {
       'newIDE/app/src/MainFrame/EditorContainers/HomePage/PlaySection/UseGamesPlatformFrame.js',
       'newIDE/app/src/MainFrame/index.js',
       'newIDE/app/src/MainFrame/Preferences/PreferencesContext.js',
+      'newIDE/app/src/MainFrame/Preferences/PreferencesDialog.js',
       'newIDE/app/src/MainFrame/TabsTitlebar.js',
       'newIDE/app/src/MainFrame/Toolbar/PreviewAndShareButtons.js',
       'newIDE/app/src/MainFrame/PublishToDSGAMESDialog.js',

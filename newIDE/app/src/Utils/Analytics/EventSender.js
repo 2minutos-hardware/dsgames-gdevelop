@@ -15,6 +15,8 @@ export const setCurrentlyRunningInAppTutorial = (
 
 export const setCurrentProjectUuid = (projectUuid: string | null) => {};
 
+// DSGAMES: upstream removed this helper in v5.6.288, but the fork's
+// sendExternalEditorOpened below still uses it.
 const makeCanSendEvent = (options: {| minimumTimeBetweenEvents: number |}) => {
   const lastSentEventTimestamps = {};
   return (eventName: string) => {
@@ -41,6 +43,13 @@ const makeCanSendEvent = (options: {| minimumTimeBetweenEvents: number |}) => {
  * when those services are unreachable.
  */
 const recordEvent = (name: string, metadata?: { [string]: any }) => {};
+
+// DSGAMES: no-op too, so upstream's daily counters aren't kept in localStorage.
+const recordDailyAggregatedEvent = (
+  name: string,
+  metadata?: { [string]: any },
+  aggregationKey?: string
+) => {};
 
 /**
  * Used once at the beginning of the app to initialize the analytics.
@@ -598,16 +607,8 @@ export const sendAssetSwapFinished = ({
   });
 };
 
-const canSendPlaySectionOpened = makeCanSendEvent({
-  minimumTimeBetweenEvents: 1000 * 60 * 60 * 2, // Only once every 2 hours.
-});
-
 export const sendPlaySectionOpened = () => {
-  if (!canSendPlaySectionOpened('play-section-opened')) {
-    return;
-  }
-
-  recordEvent('play-section-opened');
+  recordDailyAggregatedEvent('play-section-opened');
 };
 
 export const sendAiRequestStarted = (metadata: {|
@@ -629,7 +630,16 @@ export const sendAiRequestMessageSent = (metadata: {|
   aiRequestId: string,
   outputLength: number,
 |}) => {
-  recordEvent('ai-request-message-sent', metadata);
+  // Sent once a day per mode and payment kind: the number of AI requests and
+  // messages is stored by the backend.
+  recordDailyAggregatedEvent(
+    'ai-request-message-sent',
+    metadata,
+    `ai-request-message-sent-${JSON.stringify({
+      mode: metadata.mode,
+      payWithCredits: metadata.payWithCredits,
+    })}`
+  );
 };
 
 export const sendMcpToolCalled = (metadata: {|

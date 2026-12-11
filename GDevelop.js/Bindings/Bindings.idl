@@ -600,6 +600,8 @@ interface Project {
     long GetGameResolutionHeight();
     boolean GetAdaptGameResolutionAtRuntime();
     void SetAdaptGameResolutionAtRuntime(boolean adaptGameResolutionAtRuntime);
+    boolean GetStartDesktopAppInFullscreen();
+    void SetStartDesktopAppInFullscreen(boolean enable);
     void SetScaleMode([Const] DOMString scaleMode);
     [Const, Ref] DOMString GetScaleMode();
     void SetPixelsRounding(boolean pixelsRounding);
@@ -2292,6 +2294,7 @@ interface ObjectMetadata {
 
     [Ref] ObjectMetadata SetIncludeFile([Const] DOMString includeFile);
     [Ref] ObjectMetadata AddIncludeFile([Const] DOMString includeFile);
+    [Ref] ObjectMetadata AddInGameEditorIncludeFile([Const] DOMString includeFile);
 
     [Const, Ref] SetString GetDefaultBehaviors();
     boolean HasDefaultBehavior([Const] DOMString behaviorType);
@@ -3665,6 +3668,7 @@ interface AbstractEventsBasedEntity {
     [Const, Ref] DOMString GetPreviewIconUrl();
     [Const, Ref] DOMString GetIconUrl();
     [Const, Ref] DOMString GetHelpPath();
+    [Ref] VectorString GetSearchPhrases();
 
     void SerializeTo([Ref] SerializerElement element);
     void UnserializeFrom([Ref] Project project, [Const, Ref] SerializerElement element);
@@ -3894,6 +3898,7 @@ interface EventsFunctionsExtension {
     [Ref] EventsFunctionsExtension SetCategory([Const] DOMString category);
     [Const, Ref] DOMString GetCategory();
     [Ref] VectorString GetTags();
+    [Ref] VectorString GetSearchPhrases();
     [Ref] VectorString GetAuthorIds();
     [Ref] EventsFunctionsExtension SetAuthor([Const] DOMString author);
     [Const, Ref] DOMString GetAuthor();
@@ -4083,6 +4088,30 @@ interface ObjectsUsingResourceCollector {
 
     //Inherited from ArbitraryObjectsWorker
     void Launch([Ref] ObjectsContainer container);
+};
+
+interface ResourceUsage {
+    [Const, Ref] DOMString GetKind();
+    [Const, Ref] DOMString GetSceneName();
+    [Const, Ref] DOMString GetExternalEventsName();
+    [Const, Ref] DOMString GetExtensionName();
+    [Const, Ref] DOMString GetEventsBasedBehaviorName();
+    [Const, Ref] DOMString GetEventsBasedObjectName();
+    [Const, Ref] DOMString GetVariantName();
+    [Const, Ref] DOMString GetFunctionName();
+    [Const, Ref] DOMString GetObjectName();
+    [Const, Ref] DOMString GetLayerName();
+    [Const, Ref] DOMString GetEffectName();
+    [Const, Ref] VectorInt GetEventPath();
+};
+
+interface VectorResourceUsage {
+    unsigned long size();
+    [Const, Ref] ResourceUsage at(unsigned long index);
+};
+
+interface ResourceUsagesFinder {
+    [Value] VectorResourceUsage STATIC_FindResourceUsages([Ref] Project project, [Const] DOMString resourceName);
 };
 
 interface ResourcesInUseHelper {
@@ -4632,6 +4661,10 @@ interface PreviewExportOptions {
         double rotationAngle,
         double elevationAngle,
         double distance);
+    [Ref] PreviewExportOptions SetEditorCameraState2D(
+        double centerX,
+        double centerY,
+        double zoom);
     [Ref] PreviewExportOptions SetNonRuntimeScriptsCacheBurst(unsigned long value);
     [Ref] PreviewExportOptions SetElectronRemoteRequirePath([Const] DOMString electronRemoteRequirePath);
     [Ref] PreviewExportOptions SetGDevelopResourceToken([Const] DOMString gdevelopResourceToken);
@@ -4641,6 +4674,7 @@ interface PreviewExportOptions {
     [Ref] PreviewExportOptions SetGDevelopVersionWithHash([Const] DOMString gdevelopVersionWithHash);
     [Ref] PreviewExportOptions SetProjectTemplateSlug([Const] DOMString projectTemplateSlug);
     [Ref] PreviewExportOptions AddScreenshotCapture(long delayTimeInSeconds, [Const] DOMString signedUrl, [Const] DOMString publicUrl);
+    [Ref] PreviewExportOptions SetPreviewVideoCapture([Const] DOMString signedUrl, [Const] DOMString publicUrl, boolean isRecordedByUser);
 };
 
 [Prefix="gdjs::"]
