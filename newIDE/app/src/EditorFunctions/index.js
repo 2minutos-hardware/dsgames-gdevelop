@@ -29,6 +29,7 @@ import {
 import {
   buildEventScriptSourceView,
   renderEventSourceById,
+  hasNotDisplayedEventsMarker,
   renderScopeSummaryHeaderLines,
   type ScopeSummary,
   type JsCodeExcerpt,
@@ -200,6 +201,8 @@ import {
 } from './Extensions/CustomFunctionFunctions';
 import { capScriptExecutionResult } from './ScriptExecution/CapScriptOutput';
 import { isNoOpConsideredSuccess } from './IsNoOpConsideredSuccess';
+import { createImageFromCode } from './CreateImageFromCode';
+import { copyFromExample } from './CopyFromExample';
 import {
   inspectExtension,
   type InspectedCustomBehavior,
@@ -873,7 +876,20 @@ const resolveInstanceAnchor = ({
   if (anchor === 'origin') return { success: true, anchor };
 
   const isModelRead = !object || isModel3DObjectMeasured(object, project);
-  if (!size || !isModelRead || !getAnchorOffset(anchor, size, objectSizeInfo)) {
+  if (size && isModelRead && !getAnchorOffset(anchor, size, objectSizeInfo)) {
+    // The size is known (often given with `instances_size`), but not where
+    // the origin of the object is in its box: asking for a size again would
+    // not help.
+    return {
+      success: false,
+      failure: makeGenericFailure(
+        `\`brush_position_anchor: "${anchor}"\` needs the position of the origin of ${
+          objectName ? `"${objectName}"` : 'the object'
+        } in its box, which is unknown (\`instances_size\` does not give it). Place the instances by their \`origin\` (the default anchor): omit \`brush_position_anchor\`.`
+      ),
+    };
+  }
+  if (!size || !isModelRead) {
     const unknownBoxReason = isModelRead
       ? ''
       : object && isModel3DObjectWithoutModel(object)
@@ -6812,6 +6828,42 @@ const put3dInstances: EditorFunction = {
         );
       }
 
+      if (
+        (movedPositionCount > 0 || resizedCount > 0) &&
+        !(instancesRotationArray && instancesRotationArray.length >= 3)
+      ) {
+        // A tilt kept on a moved or resized instance (like a ramp reused as a
+        // road) makes the positions and sizes above misleading.
+        const tiltedInstances = Array.from(
+          existingInstanceStates.keys()
+        ).filter(
+          instance =>
+            instance.getRotationX() !== 0 || instance.getRotationY() !== 0
+        );
+        if (tiltedInstances.length > 0) {
+          const tilts = tiltedInstances
+            .slice(0, 5)
+            .map(
+              instance =>
+                `${instance
+                  .getPersistentUuid()
+                  .slice(0, 10)} at (${roundPosition(
+                  instance.getRotationX()
+                )}°, ${roundPosition(
+                  instance.getRotationY()
+                )}°, ${roundPosition(instance.getAngle())}°)`
+            )
+            .join(', ');
+          changes.push(
+            `Kept the tilt of ${tiltedInstances.length} instance${
+              tiltedInstances.length > 1 ? 's' : ''
+            }${ofObjectsSuffix} (${tilts}${
+              tiltedInstances.length > 5 ? ', ...' : ''
+            }): the space they occupy is not the one given above. Give a new rotation to lay them flat.`
+          );
+        }
+      }
+
       if (rotatedCount > 0 && instancesRotationArray) {
         changes.push(
           `Rotated ${rotatedCount} instance${
@@ -7727,10 +7779,9 @@ const addSceneEvents: EditorFunction = {
       args,
       'event_batches'
     );
-    const extensionNamesList = extractRequiredString(
-      args,
-      'extension_names_list'
-    );
+    // Only a hint for the generation: a call without it is not refused.
+    const extensionNamesList =
+      SafeExtractor.extractStringProperty(args, 'extension_names_list') || '';
     const objectsListArgument = SafeExtractor.extractStringProperty(
       args,
       'objects_list'
@@ -8017,6 +8068,20 @@ const addSceneEvents: EditorFunction = {
       ) {
         return makeGenericFailure(
           'No events description/events script provided for some event batches. Provide one for each event(s) to generate.'
+        );
+      }
+      const batchWithIncompleteExpectedSource = parsedEventBatches.find(
+        batch =>
+          !batch.isEventScriptFromEdits &&
+          !!batch.placementTargetEventSource &&
+          !!batch.expectedEventSource &&
+          hasNotDisplayedEventsMarker(batch.expectedEventSource)
+      );
+      if (batchWithIncompleteExpectedSource) {
+        const targetEventId =
+          batchWithIncompleteExpectedSource.placementTargetEventId || '';
+        return makeGenericFailure(
+          `The \`expected_event_source\` of the event "${targetEventId}" is not its whole source: it has \`# ...\` lines standing for events that were not displayed by the read it was copied from. Read it with \`read_events_source\` and \`event_ids: ["${targetEventId}"]\` (its sub-events are then all returned), and send this source. Nothing was changed.`
         );
       }
       // Outside the GDevelop AI (no AI request), the events scripts are only
@@ -9086,6 +9151,12 @@ const describeLayersWithEffects = (
       name: layer.getName(),
       position: i,
       visible: layer.getVisibility(),
+      renderingType: layer.getRenderingType(),
+      defaultCameraBehavior: layer.getDefaultCameraBehavior(),
+      cameraType: layer.getCameraType(),
+      camera3DNearPlaneDistance: layer.getCamera3DNearPlaneDistance(),
+      camera3DFarPlaneDistance: layer.getCamera3DFarPlaneDistance(),
+      camera3DFieldOfView: layer.getCamera3DFieldOfView(),
       effects: mapFor(0, effectsContainer.getEffectsCount(), j => {
         const effect = effectsContainer.getEffectAt(j);
         const effectMetadata = gd.MetadataProvider.getEffectMetadata(
@@ -9792,6 +9863,156 @@ const changeScenePropertiesLayersEffectsGroups: EditorFunction = {
           'new_visibility'
         );
 
+        const new_camera_3d_near_plane_distance = SafeExtractor.extractNumberProperty(
+          changed_layer,
+          'new_camera_3d_near_plane_distance'
+        );
+        const new_camera_3d_far_plane_distance = SafeExtractor.extractNumberProperty(
+          changed_layer,
+          'new_camera_3d_far_plane_distance'
+        );
+        const new_camera_3d_field_of_view = SafeExtractor.extractNumberProperty(
+          changed_layer,
+          'new_camera_3d_field_of_view'
+        );
+        const new_rendering_type = SafeExtractor.extractStringProperty(
+          changed_layer,
+          'new_rendering_type'
+        );
+        const new_camera_type = SafeExtractor.extractStringProperty(
+          changed_layer,
+          'new_camera_type'
+        );
+        const new_default_camera_behavior = SafeExtractor.extractStringProperty(
+          changed_layer,
+          'new_default_camera_behavior'
+        );
+        const hasRenderingChanges =
+          new_rendering_type !== null ||
+          new_camera_type !== null ||
+          new_default_camera_behavior !== null ||
+          new_camera_3d_near_plane_distance !== null ||
+          new_camera_3d_far_plane_distance !== null ||
+          new_camera_3d_field_of_view !== null;
+        // The same rules as in the layer properties dialog.
+        const applyRenderingChanges = (layer: gdLayer) => {
+          if (new_rendering_type !== null) {
+            if (!['', '2d', '3d', '2d+3d'].includes(new_rendering_type)) {
+              warnings.push(
+                `Unknown rendering type "${new_rendering_type}" for layer "${layer.getName()}": use "" (2D and 3D objects, the default), "2d", "3d" or "2d+3d".`
+              );
+            } else if (
+              layer.isLightingLayer() &&
+              new_rendering_type !== '2d' &&
+              new_rendering_type !== ''
+            ) {
+              warnings.push(
+                `Layer "${layer.getName()}" is a 2D lighting layer: it cannot display 3D objects, its rendering type was not changed.`
+              );
+            } else {
+              layer.setRenderingType(new_rendering_type);
+              changes.push(
+                `Set the rendering type of layer "${layer.getName()}" to "${new_rendering_type}" for ${getTargetLabel()}.`
+              );
+            }
+          }
+          if (new_camera_type !== null) {
+            const nearPlaneDistance =
+              new_camera_3d_near_plane_distance !== null
+                ? new_camera_3d_near_plane_distance
+                : layer.getCamera3DNearPlaneDistance();
+            if (!['perspective', 'orthographic'].includes(new_camera_type)) {
+              warnings.push(
+                `Unknown camera type "${new_camera_type}" for layer "${layer.getName()}": use "perspective" or "orthographic".`
+              );
+            } else if (
+              new_camera_type === 'perspective' &&
+              nearPlaneDistance <= 0
+            ) {
+              warnings.push(
+                `The camera of layer "${layer.getName()}" was not changed to "perspective": its near plane distance (${nearPlaneDistance}) must be greater than 0 with a perspective camera. Set \`new_camera_3d_near_plane_distance\` too.`
+              );
+            } else {
+              layer.setCameraType(new_camera_type);
+              changes.push(
+                `Set the camera type of layer "${layer.getName()}" to "${new_camera_type}" for ${getTargetLabel()}.`
+              );
+            }
+          }
+          if (new_default_camera_behavior !== null) {
+            if (
+              !['do-nothing', 'top-left-anchored-if-never-moved'].includes(
+                new_default_camera_behavior
+              )
+            ) {
+              warnings.push(
+                `Unknown default camera behavior "${new_default_camera_behavior}" for layer "${layer.getName()}": use "do-nothing" (the camera stays centered) or "top-left-anchored-if-never-moved".`
+              );
+            } else {
+              layer.setDefaultCameraBehavior(new_default_camera_behavior);
+              changes.push(
+                `Set the default camera behavior of layer "${layer.getName()}" to "${new_default_camera_behavior}" for ${getTargetLabel()}.`
+              );
+            }
+          }
+          const camera3DChanges = [];
+          if (
+            new_camera_3d_near_plane_distance !== null ||
+            new_camera_3d_far_plane_distance !== null
+          ) {
+            const nearPlaneDistance =
+              new_camera_3d_near_plane_distance !== null
+                ? new_camera_3d_near_plane_distance
+                : layer.getCamera3DNearPlaneDistance();
+            const farPlaneDistance =
+              new_camera_3d_far_plane_distance !== null
+                ? new_camera_3d_far_plane_distance
+                : layer.getCamera3DFarPlaneDistance();
+            if (
+              (nearPlaneDistance <= 0 &&
+                layer.getCameraType() !== 'orthographic') ||
+              nearPlaneDistance >= farPlaneDistance
+            ) {
+              warnings.push(
+                `The near plane distance of the 3D camera must be greater than 0 and lower than the far plane distance (asked: near ${nearPlaneDistance}, far ${farPlaneDistance}): the planes of the 3D camera of layer "${layer.getName()}" were not changed.`
+              );
+            } else {
+              if (new_camera_3d_near_plane_distance !== null) {
+                layer.setCamera3DNearPlaneDistance(nearPlaneDistance);
+                camera3DChanges.push(
+                  `near plane distance ${nearPlaneDistance}`
+                );
+              }
+              if (new_camera_3d_far_plane_distance !== null) {
+                layer.setCamera3DFarPlaneDistance(farPlaneDistance);
+                camera3DChanges.push(`far plane distance ${farPlaneDistance}`);
+              }
+            }
+          }
+          if (new_camera_3d_field_of_view !== null) {
+            if (
+              new_camera_3d_field_of_view <= 0 ||
+              new_camera_3d_field_of_view > 180
+            ) {
+              warnings.push(
+                `The field of view of the 3D camera must be greater than 0° and at most 180° (asked: ${new_camera_3d_field_of_view}): the one of layer "${layer.getName()}" was not changed.`
+              );
+            } else {
+              layer.setCamera3DFieldOfView(new_camera_3d_field_of_view);
+              camera3DChanges.push(
+                `field of view ${new_camera_3d_field_of_view}°`
+              );
+            }
+          }
+          if (camera3DChanges.length) {
+            changes.push(
+              `Set the 3D camera of layer "${layer.getName()}" for ${getTargetLabel()}: ${camera3DChanges.join(
+                ', '
+              )}.`
+            );
+          }
+        };
+
         // The base layer must always exist: a scene without it is unable to run.
         if (layerName === '' && (delete_this_layer || new_layer_name)) {
           warnings.push(
@@ -9812,7 +10033,8 @@ const changeScenePropertiesLayersEffectsGroups: EditorFunction = {
             !new_layer_name &&
             new_layer_position === null &&
             new_visibility === null &&
-            move_instances_to_layer === null
+            move_instances_to_layer === null &&
+            !hasRenderingChanges
           ) {
             changes.push(
               `Layer "${layerName}" already exists in ${getTargetLabel()}: nothing to change.`
@@ -9885,6 +10107,7 @@ const changeScenePropertiesLayersEffectsGroups: EditorFunction = {
                 } for ${getTargetLabel()}.`
               );
             }
+            applyRenderingChanges(layer);
           }
           if (delete_this_layer && new_layer_position !== null) {
             // Without this guard, the position block below would look up the
@@ -9976,6 +10199,7 @@ const changeScenePropertiesLayersEffectsGroups: EditorFunction = {
                   })`
             }. Layers are now: ${newLayerNames}. If you meant to modify an existing layer, check its exact name.`
           );
+          applyRenderingChanges(layersContainer.getLayer(layerName));
         }
       });
     }
@@ -12346,6 +12570,9 @@ export const editorFunctions: { [string]: EditorFunction } = {
   generate_events: addSceneEvents,
 
   report_fulfilment_problem: reportFulfilmentProblem,
+
+  create_image_from_code: createImageFromCode,
+  copy_from_example: copyFromExample,
 };
 
 export const editorFunctionsWithoutProject: {

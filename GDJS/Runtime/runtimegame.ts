@@ -59,7 +59,7 @@ namespace gdjs {
     eventsBasedObjectType: string | null;
     eventsBasedObjectVariantName: string | null;
     editorId: string | null;
-    editorCamera3D?: EditorCameraState;
+    editorCamera?: EditorCameraState;
   };
 
   /**
@@ -85,7 +85,7 @@ namespace gdjs {
         eventsBasedObjectVariantName:
           parsedRuntimeGameStatus.eventsBasedObjectVariantName,
         editorId: parsedRuntimeGameStatus.editorId,
-        editorCamera3D: parsedRuntimeGameStatus.editorCamera3D,
+        editorCamera: parsedRuntimeGameStatus.editorCamera,
       };
     } catch (e) {
       return null;
@@ -367,10 +367,7 @@ namespace gdjs {
       this._sceneStack = new gdjs.SceneStack(this);
       this._inputManager = new gdjs.InputManager();
       this._captureManager = gdjs.CaptureManager
-        ? new gdjs.CaptureManager(
-            this._renderer,
-            this._options.captureOptions || {}
-          )
+        ? new gdjs.CaptureManager(this, this._options.captureOptions || {})
         : null;
       this._sessionId = null;
       this._playerId = null;
@@ -1292,15 +1289,15 @@ namespace gdjs {
               ?.eventsBasedObjectVariantName || null;
           const editorId =
             this._options.initialRuntimeGameStatus?.editorId || null;
-          const editorCamera3D =
-            this._options.initialRuntimeGameStatus?.editorCamera3D || null;
+          const editorCamera =
+            this._options.initialRuntimeGameStatus?.editorCamera || null;
           this._inGameEditor.switchToSceneOrVariant(
             editorId,
             sceneName,
             externalLayoutName,
             eventsBasedObjectType,
             eventsBasedObjectVariantName,
-            editorCamera3D
+            editorCamera
           );
         } else {
           if (sceneName) {

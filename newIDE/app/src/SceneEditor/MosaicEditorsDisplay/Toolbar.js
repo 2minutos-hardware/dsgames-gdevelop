@@ -28,8 +28,8 @@ import {
 } from '../utils';
 
 type Props = {|
-  gameEditorMode: 'embedded-game' | 'instances-editor',
-  setGameEditorMode: ('embedded-game' | 'instances-editor') => void,
+  editorMode: '2d-editor' | '3d-editor',
+  setEditorMode: ('2d-editor' | '3d-editor') => void,
   toggleObjectsList: () => void,
   isObjectsListShown: boolean,
   toggleObjectGroupsList: () => void,

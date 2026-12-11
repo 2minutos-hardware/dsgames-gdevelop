@@ -583,6 +583,8 @@ export class Project extends EmscriptenObject {
   getGameResolutionHeight(): number;
   getAdaptGameResolutionAtRuntime(): boolean;
   setAdaptGameResolutionAtRuntime(adaptGameResolutionAtRuntime: boolean): void;
+  getStartDesktopAppInFullscreen(): boolean;
+  setStartDesktopAppInFullscreen(enable: boolean): void;
   setScaleMode(scaleMode: string): void;
   getScaleMode(): string;
   setPixelsRounding(pixelsRounding: boolean): void;
@@ -1877,6 +1879,7 @@ export class ObjectMetadata extends EmscriptenObject {
   getAllStrExpressions(): MapStringExpressionMetadata;
   setIncludeFile(includeFile: string): ObjectMetadata;
   addIncludeFile(includeFile: string): ObjectMetadata;
+  addInGameEditorIncludeFile(includeFile: string): ObjectMetadata;
   getDefaultBehaviors(): SetString;
   hasDefaultBehavior(behaviorType: string): boolean;
   addDefaultBehavior(behaviorType: string): ObjectMetadata;
@@ -2661,6 +2664,7 @@ export class AbstractEventsBasedEntity extends EmscriptenObject {
   getPreviewIconUrl(): string;
   getIconUrl(): string;
   getHelpPath(): string;
+  getSearchPhrases(): VectorString;
   serializeTo(element: SerializerElement): void;
   unserializeFrom(project: Project, element: SerializerElement): void;
 }
@@ -2863,6 +2867,7 @@ export class EventsFunctionsExtension extends EmscriptenObject {
   setCategory(category: string): EventsFunctionsExtension;
   getCategory(): string;
   getTags(): VectorString;
+  getSearchPhrases(): VectorString;
   getAuthorIds(): VectorString;
   setAuthor(author: string): EventsFunctionsExtension;
   getAuthor(): string;
@@ -3007,6 +3012,30 @@ export class ObjectsUsingResourceCollector extends EmscriptenObject {
   constructor(resourcesManager: ResourcesContainer, resourceName: string);
   getObjectNames(): VectorString;
   launch(container: ObjectsContainer): void;
+}
+
+export class ResourceUsage extends EmscriptenObject {
+  getKind(): string;
+  getSceneName(): string;
+  getExternalEventsName(): string;
+  getExtensionName(): string;
+  getEventsBasedBehaviorName(): string;
+  getEventsBasedObjectName(): string;
+  getVariantName(): string;
+  getFunctionName(): string;
+  getObjectName(): string;
+  getLayerName(): string;
+  getEffectName(): string;
+  getEventPath(): VectorInt;
+}
+
+export class VectorResourceUsage extends EmscriptenObject {
+  size(): number;
+  at(index: number): ResourceUsage;
+}
+
+export class ResourceUsagesFinder extends EmscriptenObject {
+  static findResourceUsages(project: Project, resourceName: string): VectorResourceUsage;
 }
 
 export class ResourcesInUseHelper extends ArbitraryResourceWorker {
@@ -3439,6 +3468,7 @@ export class PreviewExportOptions extends EmscriptenObject {
   setInGameEditorSettingsJson(inGameEditorSettingsJson: string): PreviewExportOptions;
   setEditorId(editorId: string): PreviewExportOptions;
   setEditorCameraState3D(cameraMode: string, positionX: number, positionY: number, positionZ: number, rotationAngle: number, elevationAngle: number, distance: number): PreviewExportOptions;
+  setEditorCameraState2D(centerX: number, centerY: number, zoom: number): PreviewExportOptions;
   setNonRuntimeScriptsCacheBurst(value: number): PreviewExportOptions;
   setElectronRemoteRequirePath(electronRemoteRequirePath: string): PreviewExportOptions;
   setGDevelopResourceToken(gdevelopResourceToken: string): PreviewExportOptions;
@@ -3448,6 +3478,7 @@ export class PreviewExportOptions extends EmscriptenObject {
   setGDevelopVersionWithHash(gdevelopVersionWithHash: string): PreviewExportOptions;
   setProjectTemplateSlug(projectTemplateSlug: string): PreviewExportOptions;
   addScreenshotCapture(delayTimeInSeconds: number, signedUrl: string, publicUrl: string): PreviewExportOptions;
+  setPreviewVideoCapture(signedUrl: string, publicUrl: string, isRecordedByUser: boolean): PreviewExportOptions;
 }
 
 export class ExportOptions extends EmscriptenObject {

@@ -781,7 +781,9 @@ namespace gdjs {
             // transparent ones). In most cases, the 2D rendering is composed of a lot
             // of transparent areas, and we can't risk it being displayed first and wrongly
             // occluding 3D objects shown behind.
-            this._threePlaneMesh.renderOrder = Number.MAX_SAFE_INTEGER;
+            // Leave `MAX_SAFE_INTEGER` free for objects that should always be
+            // drawn on top like editor or debugger helpers.
+            this._threePlaneMesh.renderOrder = Number.MAX_SAFE_INTEGER - 1;
             this._threeScene.add(this._threePlaneMesh);
           }
 
@@ -1646,6 +1648,12 @@ namespace gdjs {
         const texture: any = threeRenderer.properties.get(
           this._threePlaneTexture
         );
+        if (!texture.__webglInit) {
+          // Otherwise, Three.js would create its own WebGL texture when the
+          // plane is first drawn, replacing this one: the first frame drawn
+          // (the only one in a gameplay test screenshot) would miss the 2D objects.
+          threeRenderer.initTexture(this._threePlaneTexture);
+        }
         texture.__webglTexture = glTexture.texture;
       }
     }

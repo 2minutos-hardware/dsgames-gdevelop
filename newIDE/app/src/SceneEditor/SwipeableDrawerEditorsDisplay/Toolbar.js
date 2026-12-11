@@ -16,8 +16,8 @@ import ZoomInIcon from '../../UI/CustomSvgIcons/ZoomIn';
 import EditSceneIcon from '../../UI/CustomSvgIcons/EditScene';
 
 type Props = {|
-  gameEditorMode: 'embedded-game' | 'instances-editor',
-  setGameEditorMode: ('embedded-game' | 'instances-editor') => void,
+  editorMode: '2d-editor' | '3d-editor',
+  setEditorMode: ('2d-editor' | '3d-editor') => void,
   toggleObjectsList: () => void,
   toggleObjectGroupsList: () => void,
   toggleProperties: () => void,

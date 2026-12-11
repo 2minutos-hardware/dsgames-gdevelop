@@ -14,6 +14,7 @@ import {
   type MarketingPlan,
   type GameUpdatePayload,
   updateGame,
+  getGame,
   getGameUrl,
   getPublicGame,
   setGameSlug,
@@ -398,6 +399,12 @@ const GameDashboard = ({
         });
         return false;
       }
+      // Fetch the game again, as the slug is not part of the first update.
+      updatedGame = await getGame(
+        getAuthorizationHeader,
+        profile.id,
+        publicGame.id
+      );
       _onGameUpdated(updatedGame);
     } catch (error) {
       console.error(
@@ -433,6 +440,19 @@ const GameDashboard = ({
       fetchPublicGame();
     },
     [fetchPublicGame]
+  );
+
+  // A video recorded in a preview is saved on the game when the preview is closed:
+  // refresh the public game to display it.
+  const thumbnailVideoUrl = game.thumbnailVideoUrl;
+  const previousThumbnailVideoUrlRef = React.useRef(thumbnailVideoUrl);
+  React.useEffect(
+    () => {
+      if (previousThumbnailVideoUrlRef.current === thumbnailVideoUrl) return;
+      previousThumbnailVideoUrlRef.current = thumbnailVideoUrl;
+      fetchPublicGame();
+    },
+    [thumbnailVideoUrl, fetchPublicGame]
   );
 
   React.useEffect(
@@ -558,6 +578,7 @@ const GameDashboard = ({
                 gameFeaturings={gameFeaturings}
                 fetchGameFeaturings={fetchGameFeaturings}
                 recommendedMarketingPlan={recommendedMarketingPlan}
+                builds={builds}
               />
             ) : currentView === 'leaderboards' ? (
               <LeaderboardAdmin

@@ -8,6 +8,8 @@ export type LaunchCaptureOptions = {|
   screenshots: Array<{|
     delayTimeInSeconds: number,
   |}>,
+  // A video recorded automatically, or by the user with a toolbar shown in the preview.
+  previewVideo: 'automatic' | 'recorded-by-user' | null,
 |};
 
 export type LaunchPreviewOptions = {
@@ -27,7 +29,7 @@ export type LaunchPreviewOptions = {
     forcedExternalLayoutName: string | null,
     eventsBasedObjectType: string | null,
     eventsBasedObjectVariantName: string | null,
-    editorCameraState3D: EditorCameraState | null,
+    editorCameraState: EditorCameraState | null,
   |},
   launchCaptureOptions?: LaunchCaptureOptions,
 };
@@ -37,6 +39,11 @@ export type CaptureOptions = {|
     delayTimeInSeconds: number,
     publicUrl: string,
   |}>,
+  previewVideo: {|
+    signedUrl: string,
+    publicUrl: string,
+    isRecordedByUser: boolean,
+  |} | null,
 |};
 
 export type PreviewOptions = {|
@@ -68,7 +75,7 @@ export type PreviewOptions = {|
   onCaptureFinished: CaptureOptions => Promise<void>,
   inAppTutorialMessageInPreview: string,
   inAppTutorialMessagePositionInPreview: string,
-  editorCameraState3D: EditorCameraState | null,
+  editorCameraState: EditorCameraState | null,
   inGameEditorSettings: InGameEditorSettings | null,
   numberOfWindows: number,
 

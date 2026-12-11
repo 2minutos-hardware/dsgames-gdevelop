@@ -59,6 +59,35 @@ describe('Scene benchmarks', function () {
     ],
   });
 
+  const lightingLayerName = 'Lighting';
+
+  /**
+   * @param {string} name
+   * @param {string} texture The image resource of the light, or '' for a
+   * light drawn as a circle.
+   * @returns {gdjs.LightObjectData}
+   */
+  const createLightObjectData = (name, texture) => ({
+    name,
+    type: 'Lighting::LightObject',
+    variables: [],
+    behaviors: [],
+    effects: [],
+    content: { radius: 80, color: '255;200;120', texture, debugMode: false },
+  });
+
+  /**
+   * Lights placed at random in the scene, in the lighting layer.
+   * @param {string} name
+   * @param {number} count
+   * @param {() => number} random
+   * @returns {Array<InstanceData>}
+   */
+  const createRandomLightInstances = (name, count, random) =>
+    createRandomInstances(name, count, { width: 0, height: 0 }, random).map(
+      (instance) => ({ ...instance, layer: lightingLayerName })
+    );
+
   /**
    * @param {string} name
    * @returns {gdjs.TextObjectData}
@@ -194,6 +223,7 @@ describe('Scene benchmarks', function () {
    *   eventsBasedObjects?: Array<EventsBasedObjectData>,
    *   eventsFunction?: (runtimeScene: gdjs.RuntimeScene) => void,
    *   renderingType?: '' | '2d' | '3d' | '2d+3d',
+   *   hasLightingLayer?: boolean,
    *   warmupFrames?: number,
    *   frames?: number,
    * }} scene
@@ -206,6 +236,7 @@ describe('Scene benchmarks', function () {
     eventsBasedObjects,
     eventsFunction,
     renderingType,
+    hasLightingLayer,
     warmupFrames,
     frames,
   }) => {
@@ -245,6 +276,21 @@ describe('Scene benchmarks', function () {
               isLightingLayer: false,
               followBaseLayerCamera: false,
             },
+            ...(hasLightingLayer
+              ? [
+                  {
+                    name: lightingLayerName,
+                    visibility: true,
+                    cameras: [],
+                    effects: [],
+                    ambientLightColorR: 40,
+                    ambientLightColorG: 40,
+                    ambientLightColorB: 60,
+                    isLightingLayer: true,
+                    followBaseLayerCamera: true,
+                  },
+                ]
+              : []),
           ],
           variables: [],
           usedResources: [],
@@ -259,6 +305,7 @@ describe('Scene benchmarks', function () {
             gridColor: 0,
             gridAlpha: 1,
             snap: false,
+            windowMask: false,
           },
         },
       ],
@@ -738,6 +785,7 @@ describe('Scene benchmarks', function () {
         gridColor: 0,
         gridAlpha: 1,
         snap: false,
+        windowMask: false,
       },
       areaMinX: 0,
       areaMinY: 0,
@@ -889,6 +937,64 @@ describe('Scene benchmarks', function () {
     });
   });
 
+  /**
+   * Lights, drawn as circles or with a texture, among sprites that are light
+   * obstacles: the lights cast rays toward every vertex of the obstacles
+   * around them each frame.
+   * @param {{name: string, eventsFunction?: (runtimeScene: gdjs.RuntimeScene) => void}} options
+   */
+  const runLightsSceneBenchmark = ({ name, eventsFunction }) => {
+    const random = makeSeededRandom(1);
+    return runSceneBenchmark({
+      name,
+      objects: [
+        createLightObjectData('Light', ''),
+        createLightObjectData('TexturedLight', imageResourceName),
+        createSpriteObjectData('Wall', [
+          { type: 'Lighting::LightObstacleBehavior', name: 'LightObstacle' },
+        ]),
+      ],
+      instances: [
+        ...createRandomInstances('Wall', 200, { width: 8, height: 8 }, random),
+        ...createRandomLightInstances('Light', 4, random),
+        ...createRandomLightInstances('TexturedLight', 4, random),
+      ],
+      hasLightingLayer: true,
+      eventsFunction,
+    });
+  };
+
+  it('benchmark 2D lights among static obstacles', async function () {
+    this.timeout(120000);
+    await runLightsSceneBenchmark({
+      name: '2D lights among static obstacles (8 lights, 200 obstacles)',
+    });
+  });
+
+  it('benchmark 2D lights among moving obstacles', async function () {
+    this.timeout(120000);
+    await runLightsSceneBenchmark({
+      name: '2D moving lights among moving obstacles (8 lights, 200 obstacles)',
+      eventsFunction: (runtimeScene) => {
+        const time = runtimeScene.getTimeManager().getTimeFromStart() / 1000;
+        for (const light of [
+          ...getObjects(runtimeScene, 'Light'),
+          ...getObjects(runtimeScene, 'TexturedLight'),
+        ]) {
+          light.setPosition(
+            light.getX() + Math.cos(time + light.id),
+            light.getY() + Math.sin(time + light.id)
+          );
+          light.setAngle(light.getAngle() + 1);
+        }
+        for (const wall of getObjects(runtimeScene, 'Wall')) {
+          if (wall.id % 2 === 0) wall.setAngle(wall.getAngle() + 2);
+          else wall.setX(wall.getX() + Math.cos(time * 2 + wall.id) * 0.5);
+        }
+      },
+    });
+  });
+
   it('benchmark heavy events', async function () {
     this.timeout(120000);
     await runSceneBenchmark({
@@ -924,6 +1030,193 @@ describe('Scene benchmarks', function () {
             .setString('Unit ' + gdjs.evtTools.common.toString(unit.id));
         }
       },
+    });
+  });
+
+  it('benchmark heavy scrolling dialog', async function () {
+    this.timeout(120000);
+    registerCustomObjectType('DialogItem', {});
+    registerCustomObjectType('Dialog', {});
+
+    const anchorBehavior = {
+      name: 'Anchor',
+      type: 'AnchorBehavior::AnchorBehavior',
+      relativeToOriginalWindowSize: true,
+      leftEdgeAnchor: 1,
+      rightEdgeAnchor: 2,
+      topEdgeAnchor: 1,
+      bottomEdgeAnchor: 0,
+      useLegacyBottomAndRightAnchors: false,
+    };
+    const itemTextData = {
+      ...createTextObjectData('Label'),
+      behaviors: [anchorBehavior],
+    };
+    const dialogItemData = /** @type {EventsBasedObjectData} */ ({
+      name: 'DialogItem',
+      isInnerAreaFollowingParentSize: false,
+      objects: [
+        createSpriteObjectData('Icon'),
+        itemTextData,
+        createTextObjectData('Price'),
+      ],
+      objectsGroups: [],
+      instances: [
+        createInstance('Icon', { x: 2, y: 2, width: 16, height: 16 }),
+        createInstance('Label', { x: 22, y: 2, width: 80, height: 12 }),
+        createInstance('Price', { x: 22, y: 14, width: 40, height: 10 }),
+      ],
+      layers: [],
+      variables: [],
+      usedResources: [{ name: imageResourceName }],
+      editionSettings: {
+        grid: false,
+        gridType: 'rectangular',
+        gridWidth: 10,
+        gridHeight: 10,
+        gridOffsetX: 0,
+        gridOffsetY: 0,
+        gridColor: 0,
+        gridAlpha: 1,
+        snap: false,
+        windowMask: false,
+      },
+      areaMinX: 0,
+      areaMinY: 0,
+      areaMinZ: 0,
+      areaMaxX: 110,
+      areaMaxY: 26,
+      areaMaxZ: 0,
+      _initialInnerArea: null,
+      variants: [],
+    });
+
+    const itemInstances = [];
+    for (let i = 0; i < 100; i++) {
+      itemInstances.push(
+        createInstance('Item', {
+          x: (i % 2) * 120,
+          y: Math.floor(i / 2) * 30,
+          width: 110,
+          height: 26,
+        })
+      );
+    }
+    const dialogData = /** @type {EventsBasedObjectData} */ ({
+      name: 'Dialog',
+      isInnerAreaFollowingParentSize: false,
+      objects: [createCustomObjectData('Item', {})],
+      objectsGroups: [],
+      instances: itemInstances,
+      layers: [],
+      variables: [],
+      usedResources: [{ name: imageResourceName }],
+      editionSettings: {
+        grid: false,
+        gridType: 'rectangular',
+        gridWidth: 10,
+        gridHeight: 10,
+        gridOffsetX: 0,
+        gridOffsetY: 0,
+        gridColor: 0,
+        gridAlpha: 1,
+        snap: false,
+        windowMask: false,
+      },
+      areaMinX: 0,
+      areaMinY: 0,
+      areaMinZ: 0,
+      areaMaxX: 250,
+      areaMaxY: 200,
+      areaMaxZ: 0,
+      _initialInnerArea: null,
+      variants: [],
+    });
+    // Point the child object type at DialogItem.
+    dialogData.objects[0].type = customObjectsExtensionName + '::DialogItem';
+
+    let scroll = 0;
+    await runSceneBenchmark({
+      name: 'Heavy scrolling dialog (100 custom object items)',
+      objects: [createCustomObjectData('Dialog', {})],
+      eventsBasedObjects: [dialogItemData, dialogData],
+      instances: [
+        createInstance('Dialog', { x: 30, y: 20, width: 250, height: 200 }),
+      ],
+      eventsFunction: (runtimeScene) => {
+        scroll = (scroll + 2) % 600;
+        const dialog = /** @type {gdjs.CustomRuntimeObject2D} */ (
+          getObjects(runtimeScene, 'Dialog')[0]
+        );
+        const items = dialog.getChildrenContainer().getObjects('Item') || [];
+        for (let i = 0; i < items.length; i++) {
+          const item = /** @type {gdjs.CustomRuntimeObject2D} */ (items[i]);
+          const y = Math.floor(i / 2) * 30 - scroll;
+          item.setPosition((i % 2) * 120, y);
+          const isVisible = y > -26 && y < 200;
+          item.hide(!isVisible);
+          const itemContainer = item.getChildrenContainer();
+          const icon = /** @type {gdjs.SpriteRuntimeObject} */ (
+            (itemContainer.getObjects('Icon') || [])[0]
+          );
+          if (icon) icon.setAnimationName('Idle');
+          const price = /** @type {gdjs.TextRuntimeObject} */ (
+            (itemContainer.getObjects('Price') || [])[0]
+          );
+          if (price) price.setText('$' + gdjs.evtTools.common.toString(i * 10));
+        }
+      },
+      warmupFrames: 20,
+      frames: 100,
+    });
+  });
+
+  it('benchmark hidden text objects creation and updates', async function () {
+    this.timeout(120000);
+    await runSceneBenchmark({
+      name: 'Hidden text objects creation and updates (40 per frame)',
+      objects: [createTextObjectData('HiddenLabel')],
+      instances: [],
+      eventsFunction: (runtimeScene) => {
+        const frame = Math.floor(
+          runtimeScene.getTimeManager().getTimeFromStart() / 16
+        );
+        for (let i = 0; i < 40; i++) {
+          const text = /** @type {gdjs.TextRuntimeObject | null} */ (
+            runtimeScene.createObject('HiddenLabel')
+          );
+          if (text) {
+            text.hide(true);
+            text.extraInitializationFromInitialInstance({
+              angle: 0,
+              customSize: true,
+              width: 120,
+              height: 20,
+              layer: '',
+              name: 'HiddenLabel',
+              persistentUuid: '',
+              x: 10,
+              y: 10,
+              zOrder: 1,
+              numberProperties: [],
+              stringProperties: [],
+              initialVariables: [],
+            });
+            text.setText(
+              'Item ' + gdjs.evtTools.common.toString(frame * 40 + i)
+            );
+            text.setColor('255;255;255');
+          }
+        }
+        const texts = getObjects(runtimeScene, 'HiddenLabel');
+        if (texts.length > 200) {
+          for (const text of texts.slice(0, 40)) {
+            text.deleteFromScene();
+          }
+        }
+      },
+      warmupFrames: 10,
+      frames: 50,
     });
   });
 });
