@@ -1912,6 +1912,8 @@ namespace gdjs {
         ...inGameEditorSettings,
       };
       this._applyInGameEditorSettings();
+      // The mode depends on whether the real-time 2D editor is enabled.
+      this.applyInstancesEditorSettings();
     }
 
     getRuntimeGame() {
@@ -2419,6 +2421,11 @@ namespace gdjs {
     }
 
     getEditorMode(): '2d-editor' | '3d-editor' {
+      // Without the real-time 2D editor, the IDE uses its own 2D editor, and
+      // this one is only used in 3D, whatever the mode saved in the scene.
+      if (!this._inGameEditorSettings.isRealTime2DEditorEnabled) {
+        return '3d-editor';
+      }
       return this._instancesEditorSettings
         ? this._instancesEditorSettings.editorMode || '2d-editor'
         : '2d-editor';
@@ -2441,15 +2448,13 @@ namespace gdjs {
       }
       // Compatibility with GD <= 5.6.286
       if (!this._instancesEditorSettings.editorMode) {
-        this._instancesEditorSettings.editorMode = this._inGameEditorSettings
-          .isRealTime2DEditorEnabled
-          ? this._instancesEditorSettings.gameEditorMode === 'embedded-game'
+        this._instancesEditorSettings.editorMode =
+          this._instancesEditorSettings.gameEditorMode === 'embedded-game'
             ? '3d-editor'
-            : '2d-editor'
-          : '3d-editor';
+            : '2d-editor';
       }
       // end of compatibility code
-      if (this._instancesEditorSettings.editorMode === '3d-editor') {
+      if (this.getEditorMode() === '3d-editor') {
         this._selectionControls2D.remove();
         this._selectionControls = this._selectionControls3D;
       } else {
@@ -2463,7 +2468,7 @@ namespace gdjs {
       // loop which makes the 2D grid flash hidden.
       // Search the following comment for further explanations:
       // Custom objects only update their position at the end of the frame
-      if (this._instancesEditorSettings.editorMode === '2d-editor') {
+      if (this.getEditorMode() === '2d-editor') {
         // Update the camera position to setup the grid correctly
         this._editorCamera.step();
         this._selectionControls2D.updateGrid();
@@ -2958,8 +2963,9 @@ namespace gdjs {
       const touchIds = getCurrentTouchIdentifiers(inputManager);
       const hasMultipleTouches = touchIds.length >= 2;
 
+      // The button is released on the frame the rectangle ends,
+      // so it must not abort the rectangle before it selects the objects.
       const canSelectionBoxBeUsed =
-        inputManager.isMouseButtonPressed(0) &&
         !this._isLeftMouseButtonCaptured &&
         !this._selectionControls.shouldDragSelectedObject() &&
         !isSpacePressed(inputManager) &&
@@ -3052,6 +3058,7 @@ namespace gdjs {
             ) as FloatPoint
           );
           if (!projectedSelectionBox.vertices.every(Boolean)) {
+            this._abortSelectionBox();
             return;
           }
           for (const object of editedInstanceContainer.getAdhocListOfAllInstances()) {
@@ -3519,6 +3526,8 @@ namespace gdjs {
           ? //@ts-ignore
             runtimeObject.getStringProperties()
           : [],
+        behaviorOverridings:
+          this.getBehaviorOverridingsFromRuntimeObject(runtimeObject),
         initialVariables: [],
         // @ts-ignore
         defaultWidth,
@@ -3527,6 +3536,35 @@ namespace gdjs {
       };
 
       return instanceData;
+    }
+
+    private getBehaviorOverridingsFromRuntimeObject(
+      runtimeObject: gdjs.RuntimeObject
+    ): Array<BehaviorData & any> {
+      const behaviorOverridings: Array<BehaviorData & any> = [];
+      const objectData = runtimeObject
+        .getInstanceContainer()
+        ._objects.get(runtimeObject.getName());
+      for (const behaviorData of objectData.behaviors) {
+        const behavior = runtimeObject.getBehavior(behaviorData.name);
+        //@ts-ignore
+        const properties = behavior.getProperties
+          ? //@ts-ignore
+            behavior.getProperties()
+          : null;
+        if (!properties) {
+          continue;
+        }
+        const behaviorOverriding: BehaviorData & any = {};
+        for (const propertyName in properties) {
+          const propertyValue = properties[propertyName];
+          behaviorOverriding[propertyName] = propertyValue;
+        }
+        behaviorOverriding.name = behaviorData.name;
+        behaviorOverriding.type = behaviorData.type;
+        behaviorOverridings.push(behaviorOverriding);
+      }
+      return behaviorOverridings;
     }
 
     private _removeInstances(
@@ -4137,7 +4175,13 @@ namespace gdjs {
       return projectedCursor;
     }
 
-    reloadInstances(instances: Array<InstanceData>) {
+    reloadInstances(
+      instances: Array<InstanceData>,
+      hotReloadBehaviorOverridings: (
+        newInstance: InstanceData,
+        runtimeObject: gdjs.RuntimeObject
+      ) => void
+    ) {
       const editedInstanceContainer = this.getEditedInstanceContainer();
       if (!editedInstanceContainer) return;
 
@@ -4181,6 +4225,7 @@ namespace gdjs {
               );
             }
             runtimeObject.extraInitializationFromInitialInstance(instance);
+            hotReloadBehaviorOverridings(instance, runtimeObject);
             gdjs.RuntimeObject.applyInGameEditorMinimumOpacity(runtimeObject);
           }
         });
@@ -4655,8 +4700,9 @@ namespace gdjs {
         if (!editedInstanceContainer) {
           return null;
         }
-        const cursor = this._getCursorIn3D();
-        if (!cursor || cursor[2] !== 0) {
+        // Not `_getCursorIn3D`: it would hit the unselectable 3D instances
+        // ignored above and hide the 2D objects in front of them.
+        if (!this._getProjectedCursor()) {
           return null;
         }
         let topObject2D: gdjs.RuntimeObject | null = null;
@@ -5534,7 +5580,7 @@ namespace gdjs {
       this.isSnappingEnabledByDefault = instancesEditorSettings.snap;
       this.gridType = instancesEditorSettings.gridType;
       this.divisionsCount = 10;
-      this.editorMode = instancesEditorSettings.editorMode || '2d-editor';
+      this.editorMode = this.editor.getEditorMode();
       this.rebuildGrid();
     }
 
@@ -7087,7 +7133,9 @@ namespace gdjs {
           this._editorCamera.editor.captureLeftMouseButton();
         }
 
-        // Mouse wheel: zoom and sroll.
+        // Mouse wheel: zoom and scroll.
+        // Note: `getMouseWheelDelta()` returns `-event.deltaY`, whereas
+        // `getMouseWheelDeltaX()` returns `event.deltaX` (not negated).
         const wheelDeltaY = inputManager.getMouseWheelDelta();
         const wheelDeltaX = inputManager.getMouseWheelDeltaX();
         if (wheelDeltaY !== 0 && shouldZoom(inputManager)) {
@@ -7097,10 +7145,12 @@ namespace gdjs {
           wheelDeltaY !== 0 &&
           shouldScrollHorizontally(inputManager)
         ) {
-          this.cameraCenterX -= wheelDeltaY / this.cameraZoom;
+          this.cameraCenterX += wheelDeltaY / this.cameraZoom;
+          this._editorCamera.onHasCameraChanged();
         } else if (wheelDeltaX !== 0 || wheelDeltaY !== 0) {
-          this.cameraCenterX -= wheelDeltaX / this.cameraZoom;
+          this.cameraCenterX += wheelDeltaX / this.cameraZoom;
           this.cameraCenterY -= wheelDeltaY / this.cameraZoom;
+          this._editorCamera.onHasCameraChanged();
         }
 
         // Movement with keyboard: zoom in/out.
@@ -8106,10 +8156,7 @@ namespace gdjs {
           this._transformControlsMode === 'rotate' &&
           !this.threeTransformControls.dragging
         ) {
-          this._updateDummyRotationPivot(
-            this.dummyThreeObject,
-            lastEditableSelectedObject
-          );
+          this._updateDummyRotationPivot(this.dummyThreeObject);
         }
 
         // Update the rotation snap.
@@ -8211,10 +8258,7 @@ namespace gdjs {
         dummyThreeObject.rotation.y = -dummyThreeObject.rotation.y;
         dummyThreeObject.rotation.z = -dummyThreeObject.rotation.z;
 
-        this._updateDummyRotationPivot(
-          dummyThreeObject,
-          lastEditableSelectedObject
-        );
+        this._updateDummyRotationPivot(dummyThreeObject);
       } else {
         dummyThreeObject.position.set(
           lastEditableSelectedObject.getX(),
@@ -8227,45 +8271,30 @@ namespace gdjs {
     }
 
     /**
-     * The whole selection rotates around its center (like in the 2D editor),
-     * so the rotation gizmo is shown there.
+     * The whole selection rotates around the average of the center points of
+     * its objects, so the rotation gizmo is shown there. Unlike the center of
+     * the selection bounds, it stays at the same place after a rotation.
      */
-    private _updateDummyRotationPivot(
-      dummyThreeObject: THREE.Object3D,
-      lastEditableSelectedObject: gdjs.RuntimeObject
-    ) {
-      const rotationPivot = this._getSelectionRotationPivot();
-      if (rotationPivot) {
-        dummyThreeObject.position.set(
-          rotationPivot[0],
-          rotationPivot[1],
-          rotationPivot[2]
-        );
-      } else {
-        dummyThreeObject.position.set(
-          lastEditableSelectedObject.getCenterXInScene(),
-          lastEditableSelectedObject.getCenterYInScene(),
-          is3D(lastEditableSelectedObject)
-            ? lastEditableSelectedObject.getCenterZInScene()
-            : 0
-        );
+    private _updateDummyRotationPivot(dummyThreeObject: THREE.Object3D) {
+      let centerX = 0;
+      let centerY = 0;
+      let centerZ = 0;
+      let objectsCount = 0;
+      for (const object of this.editor.getSelectedObjects()) {
+        if (this.editor.isInstanceLocked(object)) {
+          continue;
+        }
+        centerX += object.getCenterXInScene();
+        centerY += object.getCenterYInScene();
+        centerZ += is3D(object) ? object.getCenterZInScene() : 0;
+        objectsCount++;
       }
-    }
-
-    /**
-     * The center of the movable 3D objects of the selection, in scene
-     * coordinates (or null if none).
-     */
-    private _getSelectionRotationPivot(): Point3D | null {
-      const aabb = this.editor.getSelectionAABB({
-        ignoreIf: (object) => this.editor.isInstanceLocked(object),
-      });
-      if (!aabb) return null;
-      return [
-        (aabb.min[0] + aabb.max[0]) / 2,
-        (aabb.min[1] + aabb.max[1]) / 2,
-        (aabb.min[2] + aabb.max[2]) / 2,
-      ];
+      if (objectsCount === 0) return;
+      dummyThreeObject.position.set(
+        centerX / objectsCount,
+        centerY / objectsCount,
+        centerZ / objectsCount
+      );
     }
 
     hasActuallyMoved(): boolean {

@@ -384,7 +384,34 @@ namespace gdjs {
       super.onDestroyed();
     }
 
+    override setLayer(layer: string): void {
+      const previousLayer = this.layer;
+      super.setLayer(layer);
+      if (layer !== previousLayer) {
+        // Moving the custom object to another layer may change the effective time
+        // scale of its children (and any nested custom objects), so invalidate caches.
+        this._instanceContainer._frameStamp = 0;
+        this._instanceContainer._runtimeScene._timeScaleVersion++;
+      }
+    }
+
     override update(parent: gdjs.RuntimeInstanceContainer): void {
+      // Only the root `RuntimeScene` owns the frame stamp (`_frameStamp`) and
+      // time-scale version. Inside a stamped frame (`rootStamp > 0`), cache this
+      // object's effective elapsed time on its child container so children don't
+      // re-walk the parent hierarchy. Outside a stamped frame (e.g. in-game editor
+      // or direct test calls), reset to 0 so children compute elapsed time live.
+      const rootScene = this._instanceContainer._runtimeScene;
+      const rootStamp = rootScene._frameStamp;
+      if (rootStamp > 0) {
+        this._instanceContainer._frameElapsedTime = this.getElapsedTime();
+        this._instanceContainer._frameStamp = rootStamp;
+        this._instanceContainer._frameTimeScaleVersion =
+          rootScene._timeScaleVersion;
+      } else {
+        this._instanceContainer._frameStamp = 0;
+      }
+
       this._instanceContainer._updateObjectsPreEvents();
 
       this.doStepPreEvents(this._instanceContainer);
@@ -1007,18 +1034,26 @@ namespace gdjs {
       return this._unrotatedAABB.max[1];
     }
 
+    /**
+     * @return the size of the object at scale 1: its area, or its children
+     * bounds when it has no area (its events create its children).
+     */
     getOriginalWidth(): float {
-      return (
-        this._instanceContainer.getInitialUnrotatedViewportMaxX() -
-        this._instanceContainer.getInitialUnrotatedViewportMinX()
-      );
+      return this._innerArea
+        ? this._instanceContainer.getInitialUnrotatedViewportMaxX() -
+            this._instanceContainer.getInitialUnrotatedViewportMinX()
+        : this.getUnscaledWidth();
     }
 
+    /**
+     * @return the size of the object at scale 1: its area, or its children
+     * bounds when it has no area (its events create its children).
+     */
     getOriginalHeight(): float {
-      return (
-        this._instanceContainer.getInitialUnrotatedViewportMaxY() -
-        this._instanceContainer.getInitialUnrotatedViewportMinY()
-      );
+      return this._innerArea
+        ? this._instanceContainer.getInitialUnrotatedViewportMaxY() -
+            this._instanceContainer.getInitialUnrotatedViewportMinY()
+        : this.getUnscaledHeight();
     }
 
     /**

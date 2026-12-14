@@ -84,6 +84,8 @@ namespace gdjs {
 
     _rendererEffects: Record<string, gdjs.PixiFiltersTools.Filter> = {};
     _renderer: gdjs.LayerRenderer;
+    _frameElapsedTime: float = 0;
+    _frameElapsedTimeStamp: integer = 0;
 
     /**
      * @param layerData The data used to initialize the layer
@@ -847,6 +849,26 @@ namespace gdjs {
     setTimeScale(timeScale: float): void {
       if (timeScale >= 0) {
         this._timeScale = timeScale;
+        const container = this._runtimeScene;
+        if (!container) {
+          return;
+        }
+        // Bump `_timeScaleVersion` so custom objects on this layer (and nested ones)
+        // immediately invalidate their cached elapsed time. For root-scene layers,
+        // refresh `_frameElapsedTime` in place when a frame stamp is active.
+        const rootScene = container.getScene();
+        rootScene._timeScaleVersion++;
+        if (container === rootScene) {
+          const stamp = container._frameStamp;
+          if (stamp > 0) {
+            this._frameElapsedTime = container.getElapsedTime() * timeScale;
+            this._frameElapsedTimeStamp = stamp;
+          } else {
+            this._frameElapsedTimeStamp = 0;
+          }
+        } else {
+          this._frameElapsedTimeStamp = 0;
+        }
       }
     }
 
@@ -864,7 +886,33 @@ namespace gdjs {
      * @param instanceContainer The instance container the layer belongs to (deprecated - can be omitted).
      */
     getElapsedTime(instanceContainer?: gdjs.RuntimeInstanceContainer): float {
-      const container = instanceContainer || this._runtimeScene;
+      const container = this._runtimeScene;
+      if (instanceContainer && instanceContainer !== container) {
+        return instanceContainer.getElapsedTime() * this._timeScale;
+      }
+      if (container._frameStamp > 0) {
+        const rootScene = container.getScene();
+        if (container === rootScene) {
+          // Fast path for root-scene layers: reuse the per-frame pre-multiplied dt
+          // stamped in `RuntimeScene._stampLayersElapsedTime` (or populate it lazily
+          // for layers added mid-frame).
+          if (this._frameElapsedTimeStamp === container._frameStamp) {
+            return this._frameElapsedTime;
+          }
+          const dt = container._frameElapsedTime * this._timeScale;
+          this._frameElapsedTime = dt;
+          this._frameElapsedTimeStamp = container._frameStamp;
+          return dt;
+        }
+        // Fast path for custom-object layers: reuse the parent custom object's
+        // cached elapsed time if it was stamped in the current frame.
+        const cachedContainerDt = container._getCachedFrameElapsedTime();
+        if (cachedContainerDt !== null) {
+          return this._timeScale === 1
+            ? cachedContainerDt
+            : cachedContainerDt * this._timeScale;
+        }
+      }
       return container.getElapsedTime() * this._timeScale;
     }
 
