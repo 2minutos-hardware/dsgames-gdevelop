@@ -8,8 +8,9 @@
 # previews a game and only talks to its own server).
 #
 # The built editor is kept for 7 days as the "dsgames-editor" artifact, so
-# the production server (3 GB of memory) doesn't have to build it. Deploying
-# it stays manual.
+# the production server (3 GB of memory) doesn't have to build it: after a
+# merge, scripts/dsgames-deploy-editor.sh deploys the one built for
+# dsgames-fork from the server itself (nothing here can reach it).
 #
 # This workflow has no secrets and its token can only read the repository.
 # Actions are pinned to a commit: only GitHub's own actions are allowed.

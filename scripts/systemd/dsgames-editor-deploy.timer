@@ -1,0 +1,11 @@
+# DSGAMES fork: see dsgames-editor-deploy.service.
+[Unit]
+Description=Deploy the editor of dsgames-fork shortly after a merge
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

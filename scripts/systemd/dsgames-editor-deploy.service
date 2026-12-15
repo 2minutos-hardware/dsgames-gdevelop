@@ -1,0 +1,19 @@
+# DSGAMES fork: see scripts/dsgames-deploy-editor.sh. Installed on the
+# DSGAMES server as a systemd user unit:
+#   install -m 755 scripts/dsgames-deploy-editor.sh ~/.local/bin/dsgames-deploy-editor
+#   cp scripts/systemd/dsgames-editor-deploy.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now dsgames-editor-deploy.timer
+# The user needs write access to /var/www/games.dosminutos.es/editor.
+[Unit]
+Description=Deploy the editor built for dsgames-fork to /editor/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/dsgames-deploy-editor
+# Only downloads and copies files: keep it out of the way of DSGAMES.
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=600M
+TimeoutStartSec=30min

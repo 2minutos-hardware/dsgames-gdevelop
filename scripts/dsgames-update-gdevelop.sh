@@ -145,7 +145,7 @@ Before merging:
 - [ ] The tests of this pull request pass (GDevelop's, ours in \`newIDE/app/src/DSGAMES\` and \`Extensions/DSGAMES/tests\`, and the analytics check of the built editor).
 - [ ] The editor from the \`dsgames-editor\` artifact works: open a project, preview it, publish it to DSGAMES.
 
-Deploying stays manual, after the merge.
+Merging deploys the editor to /editor/ within 15 minutes (\`scripts/dsgames-deploy-editor.sh\`).
 
 *Opened by \`scripts/dsgames-update-gdevelop.sh\`.*"
 git checkout --quiet "$BASE_BRANCH"
