@@ -443,6 +443,7 @@ const PreferencesDialog = ({
     setBlockPreviewAndExportOnDiagnosticErrors,
     setShowDeprecatedInstructionWarning,
     setUse3DEditor,
+    setUseLegacy2DEditor,
     setShowBasicProfilingCounters,
     setNewProjectsDefaultFolder,
     setUseShortcutToClosePreviewWindow,
@@ -1126,11 +1127,16 @@ const PreferencesDialog = ({
                   !is3DRenderingSupported
                 ),
             },
-            // DSGAMES: no "real-time 2D scene editor" toggle. Like the "3D"
-            // mode removed from the scene editor toolbar (see
-            // SceneEditor/MosaicEditorsDisplay/Toolbar.js), it runs the game
-            // in an iframe that needs a root-scoped service worker, already
-            // claimed by DSGAMES's own push-notification worker.
+            {
+              id: 'use-legacy-2d-editor',
+              label: i18n._(t`Display the old, legacy 2D editor`),
+              renderControl: () =>
+                renderToggle(
+                  values.useLegacy2DEditor || !is3DRenderingSupported,
+                  setUseLegacy2DEditor,
+                  !is3DRenderingSupported
+                ),
+            },
           ],
           renderFooter: () =>
             !is3DRenderingSupported ? (

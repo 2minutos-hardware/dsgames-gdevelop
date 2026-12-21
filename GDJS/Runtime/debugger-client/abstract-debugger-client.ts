@@ -192,7 +192,9 @@ namespace gdjs {
       ? runtimeGame.getInGameEditor()?.getCurrentScene()
       : runtimeGame.getSceneStack().getCurrentScene();
     const sceneNames = runtimeGame.isInGameEdition()
-      ? [currentScene?.getName()]
+      ? currentScene
+        ? [currentScene.getName()]
+        : []
       : runtimeGame.getSceneStack().getAllSceneNames();
     return {
       type: 'javascript-uncaught-exception',
@@ -231,6 +233,9 @@ namespace gdjs {
         scriptFiles: runtimeGame.getAdditionalOptions().scriptFiles,
         currentSceneTimeFromStart: currentScene
           ? currentScene.getTimeManager().getTimeFromStart()
+          : null,
+        inGameEditorMode: runtimeGame.isInGameEdition()
+          ? runtimeGame.getInGameEditor()?.getEditorMode() || null
           : null,
         gdjsKeys: Object.keys(gdjs).slice(0, 1000),
       },
@@ -580,6 +585,12 @@ namespace gdjs {
               dropped: data.dropped,
               isAltPressed: data.isAltPressed,
             });
+        } else if (data.command === 'addNewInstanceInVisibleArea') {
+          if (inGameEditor)
+            inGameEditor.addNewInstanceInVisibleArea(
+              data.payload.objectName,
+              data.payload.targetPosition
+            );
         } else if (data.command === 'cancelDragNewInstance') {
           if (inGameEditor) inGameEditor.cancelDragNewInstance();
         } else if (data.command === 'setInGameEditorSettings') {
@@ -1052,7 +1063,10 @@ namespace gdjs {
         function (key, value) {
           if (
             excludedValues.indexOf(value) !== -1 ||
-            excludedKeys.indexOf(key) !== -1
+            // Variables are stored by their name, which can be one of the excluded keys
+            // (like "owner"): they must always be kept.
+            (excludedKeys.indexOf(key) !== -1 &&
+              !(value instanceof gdjs.Variable))
           ) {
             return '[Removed from the debugger]';
           }
@@ -1257,6 +1271,20 @@ namespace gdjs {
       );
     }
 
+    sendDuplicate(): void {
+      const inGameEditor = this._runtimegame.getInGameEditor();
+      if (!inGameEditor) {
+        return;
+      }
+      this._sendMessage(
+        circularSafeStringify({
+          command: 'duplicate',
+          editorId: inGameEditor.getEditorId(),
+          payload: {},
+        })
+      );
+    }
+
     sendKeyboardShortcut(keyEventLike: {
       keyCode: number;
       metaKey: boolean;
@@ -1389,6 +1417,30 @@ namespace gdjs {
             framesAverageMeasures: framesAverageMeasures,
             stats: stats,
           },
+        })
+      );
+    }
+
+    /**
+     * Ask the editor to open the player authentication window above the game.
+     */
+    sendOpenPlayerAuthenticationWindow(url: string): void {
+      this._sendMessage(
+        circularSafeStringify({
+          command: 'playerAuthentication.openWindow',
+          payload: { url },
+        })
+      );
+    }
+
+    /**
+     * Ask the editor to close the player authentication window it opened.
+     */
+    sendClosePlayerAuthenticationWindow(): void {
+      this._sendMessage(
+        circularSafeStringify({
+          command: 'playerAuthentication.closeWindow',
+          payload: {},
         })
       );
     }

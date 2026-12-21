@@ -64,6 +64,71 @@ namespace gdjs {
   const traverseToSetBasicMaterialFromMeshes = (node: THREE.Object3D) =>
     node.traverse(setBasicMaterialTo);
 
+  type MaterialWithColor = THREE.Material & { color?: THREE.Color };
+
+  /**
+   * A material of the model cloned for one instance, so that it can be tinted
+   * or faded without changing the materials shared by the other instances.
+   */
+  type InstanceMaterial = {
+    material: MaterialWithColor;
+    originalColor: THREE.Color | null;
+    originalOpacity: float;
+    originalAlphaHash: boolean;
+  };
+
+  type ReplacedMeshMaterial = {
+    mesh: THREE.Mesh;
+    material: THREE.Material | Array<THREE.Material>;
+  };
+
+  const workTint = new THREE.Color();
+
+  type BoneBox = { boneIndex: integer; box: THREE.Box3 };
+
+  const boneBoxesByGeometry = new WeakMap<
+    THREE.BufferGeometry,
+    Array<BoneBox>
+  >();
+  const workVector = new THREE.Vector3();
+  const workMatrix = new THREE.Matrix4();
+  const workBoneBox = new THREE.Box3();
+  const workMeshBox = new THREE.Box3();
+
+  /**
+   * Return, for each bone moving some vertices of the mesh, the box of these
+   * vertices in the bone space. A box stays valid for any pose of its bone.
+   */
+  const getBoneBoxes = (skinnedMesh: THREE.SkinnedMesh): Array<BoneBox> => {
+    const geometry = skinnedMesh.geometry;
+    let boneBoxes = boneBoxesByGeometry.get(geometry);
+    if (boneBoxes) return boneBoxes;
+
+    const boneInverses = skinnedMesh.skeleton.boneInverses;
+    const boxes = boneInverses.map(() => new THREE.Box3());
+    const positions = geometry.getAttribute('position');
+    const skinIndices = geometry.getAttribute('skinIndex');
+    const skinWeights = geometry.getAttribute('skinWeight');
+    for (let vertexIndex = 0; vertexIndex < positions.count; vertexIndex++) {
+      for (let component = 0; component < 4; component++) {
+        if (skinWeights.getComponent(vertexIndex, component) === 0) continue;
+        const boneIndex = skinIndices.getComponent(vertexIndex, component);
+        workVector
+          .fromBufferAttribute(positions, vertexIndex)
+          .applyMatrix4(skinnedMesh.bindMatrix)
+          .applyMatrix4(boneInverses[boneIndex]);
+        boxes[boneIndex].expandByPoint(workVector);
+      }
+    }
+    boneBoxes = [];
+    for (let boneIndex = 0; boneIndex < boxes.length; boneIndex++) {
+      if (!boxes[boneIndex].isEmpty())
+        boneBoxes.push({ boneIndex, box: boxes[boneIndex] });
+    }
+    boneBoxesByGeometry.set(geometry, boneBoxes);
+    return boneBoxes;
+  };
+
   class Model3DRuntimeObject3DRenderer extends gdjs.RuntimeObject3DRenderer {
     private _model3DRuntimeObject: gdjs.Model3DRuntimeObject;
     /**
@@ -71,8 +136,19 @@ namespace gdjs {
      */
     private _threeObject: THREE.Object3D;
     private _originalModel: THREE_ADDONS.GLTF;
+    private _skinnedMeshes: Array<THREE.SkinnedMesh> = [];
     private _animationMixer: THREE.AnimationMixer;
     private _action: THREE.AnimationAction | null;
+    /**
+     * The materials of this instance, cloned only once a tint or an opacity
+     * is set. Without them, the meshes use the materials of the model.
+     */
+    private _instanceMaterials: Array<InstanceMaterial> = [];
+    /**
+     * The materials the meshes had before being given `_instanceMaterials`,
+     * to put them back when the tint and the opacity are back to defaults.
+     */
+    private _replacedMeshMaterials: Array<ReplacedMeshMaterial> = [];
 
     /**
      * The model origin evaluated according to the object configuration.
@@ -115,6 +191,37 @@ namespace gdjs {
 
     updateAnimation(timeDelta: float) {
       this._animationMixer.update(timeDelta);
+      this._updateSkinnedMeshesBounds();
+    }
+
+    /**
+     * Make the bounds used to cull skinned meshes follow their bones, as
+     * Three.js only evaluates them once, for the first pose rendered.
+     */
+    private _updateSkinnedMeshesBounds() {
+      if (this._skinnedMeshes.length === 0) return;
+
+      this._threeObject.updateMatrixWorld();
+      for (let index = 0; index < this._skinnedMeshes.length; index++) {
+        const skinnedMesh = this._skinnedMeshes[index];
+        const bones = skinnedMesh.skeleton.bones;
+        const boneBoxes = getBoneBoxes(skinnedMesh);
+        workMeshBox.makeEmpty();
+        for (let boxIndex = 0; boxIndex < boneBoxes.length; boxIndex++) {
+          const boneBox = boneBoxes[boxIndex];
+          workMatrix.multiplyMatrices(
+            skinnedMesh.bindMatrixInverse,
+            bones[boneBox.boneIndex].matrixWorld
+          );
+          workMeshBox.union(
+            workBoneBox.copy(boneBox.box).applyMatrix4(workMatrix)
+          );
+        }
+        if (!skinnedMesh.boundingSphere) {
+          skinnedMesh.boundingSphere = new THREE.Sphere();
+        }
+        workMeshBox.getBoundingSphere(skinnedMesh.boundingSphere);
+      }
     }
 
     override updatePosition() {
@@ -350,6 +457,8 @@ namespace gdjs {
       threeObject.add(root);
 
       this._replaceMaterials(threeObject);
+      // The previous instance materials were used by the replaced 3D object.
+      this._disposeInstanceMaterials();
 
       this._updateDefaultTransformation(
         threeObject,
@@ -366,8 +475,14 @@ namespace gdjs {
       this.get3DRendererObject().remove(this._threeObject);
       this.get3DRendererObject().add(threeObject);
       this._threeObject = threeObject;
+      this._skinnedMeshes = [];
+      threeObject.traverse((child) => {
+        const skinnedMesh = child as THREE.SkinnedMesh;
+        if (skinnedMesh.isSkinnedMesh) this._skinnedMeshes.push(skinnedMesh);
+      });
       this.updatePosition();
       this._updateShadow();
+      this.updateTintAndOpacity();
 
       // Start the current animation on the new 3D object.
       this._animationMixer = new THREE.AnimationMixer(root);
@@ -395,6 +510,117 @@ namespace gdjs {
       ) {
         traverseToSetBasicMaterialFromMeshes(threeObject);
       }
+    }
+
+    /**
+     * Apply the tint and the opacity of the object to its materials.
+     *
+     * Materials are cloned for this instance only when the tint is not white
+     * or the opacity is below 255. Otherwise, the meshes keep the materials of
+     * the model, shared by all instances.
+     */
+    updateTintAndOpacity() {
+      const tint = this._model3DRuntimeObject.getColor();
+      const opacity = this._model3DRuntimeObject.getOpacity();
+      const tintComponents = gdjs.rgbOrHexToRGBColor(tint);
+      const isWhite =
+        tintComponents[0] === 255 &&
+        tintComponents[1] === 255 &&
+        tintComponents[2] === 255;
+      // The shadows are not faded by the alpha hash: hide the model when it's
+      // fully faded, so that it doesn't keep casting its shadow.
+      this._threeObject.visible = opacity > 0;
+      if (isWhite && opacity >= 255) {
+        this._restoreModelMaterials();
+        return;
+      }
+      if (this._instanceMaterials.length === 0) {
+        this._cloneMaterials();
+      }
+
+      // The tint is picked in sRGB, like colors in the editor, and converted
+      // to the linear space where the material colors are.
+      workTint.setRGB(
+        tintComponents[0] / 255,
+        tintComponents[1] / 255,
+        tintComponents[2] / 255,
+        THREE.SRGBColorSpace
+      );
+      const isFading = opacity < 255;
+      for (const instanceMaterial of this._instanceMaterials) {
+        const { material, originalColor, originalOpacity, originalAlphaHash } =
+          instanceMaterial;
+        if (material.color && originalColor) {
+          material.color.copy(originalColor).multiply(workTint);
+        }
+        material.opacity = (originalOpacity * opacity) / 255;
+        // Materials already blended keep their transparency. The other ones
+        // are faded with a dithering (alpha hash): they stay opaque and keep
+        // writing the depth, which avoids sorting issues between transparent
+        // objects.
+        const shouldUseAlphaHash =
+          originalAlphaHash || (isFading && !material.transparent);
+        if (material.alphaHash !== shouldUseAlphaHash) {
+          material.alphaHash = shouldUseAlphaHash;
+          // The alpha hash is a shader variant.
+          material.needsUpdate = true;
+        }
+      }
+    }
+
+    private _cloneMaterials() {
+      const clonedMaterials = new Map<THREE.Material, THREE.Material>();
+      const getClonedMaterial = (material: THREE.Material): THREE.Material => {
+        let clonedMaterial = clonedMaterials.get(material);
+        if (!clonedMaterial) {
+          // Textures are not cloned: they stay shared with the model.
+          const instanceMaterial: MaterialWithColor = material.clone();
+          clonedMaterial = instanceMaterial;
+          clonedMaterials.set(material, instanceMaterial);
+          this._instanceMaterials.push({
+            material: instanceMaterial,
+            originalColor:
+              instanceMaterial.color && instanceMaterial.color.isColor
+                ? instanceMaterial.color.clone()
+                : null,
+            originalOpacity: instanceMaterial.opacity,
+            originalAlphaHash: instanceMaterial.alphaHash,
+          });
+        }
+        return clonedMaterial;
+      };
+      this._threeObject.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) {
+          return;
+        }
+        this._replacedMeshMaterials.push({ mesh, material: mesh.material });
+        mesh.material = Array.isArray(mesh.material)
+          ? mesh.material.map(getClonedMaterial)
+          : getClonedMaterial(mesh.material);
+      });
+    }
+
+    private _restoreModelMaterials() {
+      for (const { mesh, material } of this._replacedMeshMaterials) {
+        mesh.material = material;
+      }
+      this._disposeInstanceMaterials();
+    }
+
+    private _disposeInstanceMaterials() {
+      for (const { material } of this._instanceMaterials) {
+        material.dispose();
+      }
+      this._instanceMaterials.length = 0;
+      this._replacedMeshMaterials.length = 0;
+    }
+
+    /**
+     * Release the materials cloned for this instance.
+     */
+    onDestroyed() {
+      this._restoreModelMaterials();
     }
 
     getAnimationCount() {

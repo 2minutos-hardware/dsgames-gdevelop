@@ -52,10 +52,11 @@ export function registerServiceWorker() {
   });
 }
 
-// DSGAMES: "Preview" (and the old "3D" mode) exports the game to files kept
-// in IndexedDB, and expects a service worker to intercept requests under
-// /browser_sw_preview/<instance>/... and serve them from there (see
-// BrowserSWPreviewIndexedDB.js and scripts/service-worker-template). That
+// DSGAMES: "Preview" (and the real-time 2D/3D scene editor) exports the game
+// to files kept in IndexedDB, and expects a service worker to intercept
+// requests under /browser_sw_preview/<instance>/... and serve them from
+// there (see BrowserSWPreviewIndexedDB.js and
+// scripts/service-worker-template). That
 // URL is at the domain root, not under our /editor/ subpath, so the
 // registerServiceWorker() above being fully disabled left nothing to ever
 // intercept it - previews 404'd straight through to Django.
