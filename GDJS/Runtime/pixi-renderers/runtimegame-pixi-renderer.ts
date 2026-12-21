@@ -13,6 +13,14 @@ namespace gdjs {
     40, // ArrowDown
   ];
 
+  const shiftKeyCode = 16;
+  const ctrlKeyCode = 17;
+  const altKeyCode = 18;
+  const keyCodesWithLeftAndRightKeys = [shiftKeyCode, ctrlKeyCode, altKeyCode];
+  // See KeyboardEvent.location.
+  const leftKeyLocation = 1;
+  const rightKeyLocation = 2;
+
   // Workaround for a macOS issue where "keyup" is not triggered when a key
   // is released while meta key is pressed.
   const keysPressedWithMetaPressedByCode = new Map<
@@ -43,6 +51,11 @@ namespace gdjs {
     private _pointerLockReasons: Set<string> = new Set();
 
     _pixiRenderer: PIXI.Renderer | null = null;
+    /**
+     * The names of the PixiJS renderer plugins registered when the renderer
+     * was created, including the ones removed on purpose since.
+     */
+    private _pixiRendererPluginNamesAtCreation: Set<string> = new Set();
     private _threeRenderer: THREE.WebGLRenderer | null = null;
     private _gameCanvas: HTMLCanvasElement | null = null;
     private _domElementsContainer: HTMLDivElement | null = null;
@@ -180,10 +193,40 @@ namespace gdjs {
         }) as PIXI.Renderer;
       }
 
+      this._pixiRendererPluginNamesAtCreation = new Set(
+        Object.keys(PIXI.Renderer.__plugins)
+      );
+
       // Deactivating accessibility support in PixiJS renderer, as we want to be in control of this.
       // See https://github.com/pixijs/pixijs/issues/5111#issuecomment-420047824
       this._pixiRenderer.plugins.accessibility.destroy();
       delete this._pixiRenderer.plugins.accessibility;
+    }
+
+    /**
+     * Create the PixiJS renderer plugins registered by scripts loaded after the
+     * renderer was created (for example, the tile map renderer of an extension
+     * added during a hot-reload): PixiJS only creates the plugins registered
+     * when a renderer is constructed.
+     */
+    createRendererPluginsRegisteredAfterCreation(): void {
+      const pixiRenderer = this._pixiRenderer;
+      if (!pixiRenderer) return;
+
+      const rendererPlugins = PIXI.Renderer.__plugins;
+      for (const pluginName in rendererPlugins) {
+        if (this._pixiRendererPluginNamesAtCreation.has(pluginName)) continue;
+
+        this._pixiRendererPluginNamesAtCreation.add(pluginName);
+        if (pixiRenderer.plugins[pluginName]) continue;
+        const plugin = new rendererPlugins[pluginName](pixiRenderer);
+        pixiRenderer.plugins[pluginName] = plugin;
+        // Plugins created with the renderer are set up when its WebGL context
+        // is, which already happened (batch renderers, like Spine's, need it).
+        if (pixiRenderer.runners.contextChange.contains(plugin)) {
+          plugin.contextChange(pixiRenderer.gl);
+        }
+      }
     }
 
     /**
@@ -774,6 +817,19 @@ namespace gdjs {
           e.preventDefault();
         }
 
+        if (
+          e.repeat &&
+          keyCodesWithLeftAndRightKeys.includes(e.keyCode) &&
+          !manager.isKeyPressed(
+            gdjs.InputManager.getLocationAwareKeyCode(e.keyCode, e.location)
+          )
+        ) {
+          // On Windows, pressing a Shift, Ctrl or Alt key while the other one (left or right)
+          // is pressed sends a "keydown" flagged as a repeat: it is the first press of this key.
+          manager.onKeyPressed(e.keyCode, e.location);
+          return;
+        }
+
         if (e.repeat) {
           // If `repeat` is true, this is not the first press of the key.
           // We only communicate the changes of states ("first" key down, key up)
@@ -822,6 +878,26 @@ namespace gdjs {
         }
 
         manager.onKeyReleased(e.keyCode, e.location);
+
+        if (e.keyCode === shiftKeyCode && !e.shiftKey) {
+          // No Shift key is pressed anymore. On Windows, when both Shift keys are
+          // pressed, releasing the first one does not trigger a "keyup" event.
+          // This means it would be considered as "stuck" from the game's perspective,
+          // so release the other Shift key too if it's still considered as pressed.
+          for (const location of [leftKeyLocation, rightKeyLocation]) {
+            if (
+              location !== e.location &&
+              manager.isKeyPressed(
+                gdjs.InputManager.getLocationAwareKeyCode(
+                  shiftKeyCode,
+                  location
+                )
+              )
+            ) {
+              manager.onKeyReleased(shiftKeyCode, location);
+            }
+          }
+        }
       };
 
       // Mouse:
@@ -862,6 +938,19 @@ namespace gdjs {
         );
         return false;
       };
+      if (this._game.isInGameEdition()) {
+        // A drag can end outside of the canvas, over the editor.
+        window.addEventListener('mouseup', (e) => {
+          const button = convertHtmlMouseButtonToInputManagerMouseButton(
+            e.button
+          );
+          // Only end a press started on the canvas: a click on a button over
+          // it (like the toolbar) is not a click in the scene.
+          if (e.target !== canvas && manager.isMouseButtonPressed(button)) {
+            manager.onMouseButtonReleased(button);
+          }
+        });
+      }
       canvas.onmouseleave = function (e) {
         manager.onMouseLeave();
       };
@@ -1172,8 +1261,15 @@ namespace gdjs {
      * Get the electron module, if running as a electron renderer process.
      */
     getElectron() {
-      if (typeof require === 'function') {
-        return require('electron');
+      if (gdjs.hasElectronNodeIntegration()) {
+        try {
+          return require('electron');
+        } catch (requireError) {
+          console.error(
+            'Could not load electron module. Error is:',
+            requireError
+          );
+        }
       }
       return null;
     }
@@ -1183,7 +1279,7 @@ namespace gdjs {
      * Note that is not guaranteed to be supported in the future - avoid if possible.
      */
     getElectronRemote = () => {
-      if (typeof require === 'function') {
+      if (gdjs.hasElectronNodeIntegration()) {
         const runtimeGameOptions = this._game.getAdditionalOptions();
         const moduleId =
           runtimeGameOptions && runtimeGameOptions.electronRemoteRequirePath

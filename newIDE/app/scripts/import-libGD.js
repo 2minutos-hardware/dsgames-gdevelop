@@ -169,7 +169,7 @@ if (shell.test('-f', path.join(sourceDirectory, 'libGD.js'))) {
   // this fork is ever rebased onto a newer upstream commit, update this
   // hash to match (`git merge-base HEAD upstream/master`).
   const DSGAMES_PINNED_UPSTREAM_COMMIT =
-    '678ab1a526bcbabd00219f162746b1a5a8945bbc';
+    '44a4bb6120f1501efd8540518d428a0139fad88c';
 
   const downloadCommitLibGdJsCascade = () => {
     // Try to download the latest libGD.js, fallback to previous or master ones

@@ -346,6 +346,7 @@ namespace gdjs {
   const LEFT_META_KEY = gdjs.InputManager.getLocationAwareKeyCode(91, 1);
   const RIGHT_META_KEY = gdjs.InputManager.getLocationAwareKeyCode(93, 2);
   const C_KEY = 67;
+  const D_KEY = 68;
   const V_KEY = 86;
   const X_KEY = 88;
   const Y_KEY = 89;
@@ -516,6 +517,9 @@ namespace gdjs {
   // See same factors in `newIDE/app/src/Utils/ZoomUtils.js`.
   const zoomInFactor = Math.pow(2, (2 * 1) / 16);
   const zoomOutFactor = Math.pow(2, (-2 * 1) / 16);
+  // See same limits in `newIDE/app/src/Utils/ZoomUtils.js`.
+  const maxZoom2D = 128;
+  const minZoom2D = 1 / 128;
 
   const instanceStateFlag = {
     selected: 1,
@@ -781,9 +785,11 @@ namespace gdjs {
   /** The left mouse button, or a finger, used by a tool rather than to move the view. */
   class CapturedLeftMouseButton {
     private _isMovingView = false;
+    private _wasMovingView = false;
     private _firstTouchStartTime: number | null = null;
 
     update(inputManager: gdjs.InputManager): void {
+      this._wasMovingView = this._isMovingView;
       const touchCount = getCurrentTouchIdentifiers(inputManager).length;
       if (touchCount >= 2 || isSpacePressed(inputManager)) {
         this._isMovingView = true;
@@ -802,6 +808,14 @@ namespace gdjs {
         inputManager.isMouseButtonPressed(0) &&
         !this._isMovingView &&
         !this._canOtherFingersOfAGestureStillCome()
+      );
+    }
+
+    isReleased(inputManager: gdjs.InputManager): boolean {
+      return (
+        inputManager.isMouseButtonReleased(0) &&
+        !this._isMovingView &&
+        !this._wasMovingView
       );
     }
 
@@ -1064,15 +1078,13 @@ namespace gdjs {
     }
 
     getObjectHeight(instance: gdjs.RuntimeObject): number {
-      return isTextObject(instance) && instance.isWrapping()
+      return isTextObject(instance)
         ? instance.getRequestedHeight() || instance.getHeight()
         : instance.getHeight();
     }
 
     getObjectDrawableY(instance: gdjs.RuntimeObject): number {
-      return isTextObject(instance) &&
-        instance.isWrapping() &&
-        instance.getHeight()
+      return isTextObject(instance) && instance.getHeight()
         ? ((instance.getDrawableY() - instance.getY()) / instance.getHeight()) *
             this.getObjectHeight(instance) +
             instance.getY()
@@ -1382,8 +1394,9 @@ namespace gdjs {
     ) {
       for (const selectedInstance of selectedObjects) {
         if (this.editor.isInstanceLocked(selectedInstance)) {
-          return;
+          continue;
         }
+        this._changeHappened = true;
         const initialInstanceOriginPosition =
           this._getOrCreateInstanceOriginPosition(selectedInstance);
         const initialInstanceOriginX = initialInstanceOriginPosition[0];
@@ -1395,7 +1408,6 @@ namespace gdjs {
         selectedInstance.setX(Math.round(newX));
         selectedInstance.setY(Math.round(newY));
       }
-      this._changeHappened = true;
     }
 
     rotate(
@@ -1406,8 +1418,9 @@ namespace gdjs {
     ) {
       for (const selectedInstance of selectedObjects) {
         if (this.editor.isInstanceLocked(selectedInstance)) {
-          return;
+          continue;
         }
+        this._changeHappened = true;
         const initialAABB = this._getOrCreateInstanceAABB(selectedInstance);
         const initialCenterX = (initialAABB.min[0] + initialAABB.max[0]) / 2;
         const initialCenterY = (initialAABB.min[1] + initialAABB.max[1]) / 2;
@@ -1448,7 +1461,6 @@ namespace gdjs {
         selectedInstance.setX(newX);
         selectedInstance.setY(newY);
       }
-      this._changeHappened = true;
     }
 
     resize(
@@ -1465,8 +1477,9 @@ namespace gdjs {
 
       for (const selectedInstance of selectedObjects) {
         if (this.editor.isInstanceLocked(selectedInstance)) {
-          return;
+          continue;
         }
+        this._changeHappened = true;
         const initialUnrotatedInstanceAABB =
           this._getOrCreateUnrotatedInstanceAABB(selectedInstance);
         const initialUnrotatedInstanceWidth =
@@ -1561,7 +1574,6 @@ namespace gdjs {
           selectedInstance.setDepth(Math.round(newDepth));
         }
       }
-      this._changeHappened = true;
     }
 
     _getOrCreateUnrotatedInstanceAABB(instance: gdjs.RuntimeObject): AABB3D {
@@ -1684,6 +1696,11 @@ namespace gdjs {
     private _editorId: string = '';
     private _runtimeGame: RuntimeGame;
     private _currentScene: gdjs.RuntimeScene | null = null;
+    /**
+     * Must be set before `onCreated` is called on the edited instances to
+     * allow objects and behaviors to check if their instance is directly in
+     * the edited container.
+     */
     private _editedInstanceContainer: gdjs.RuntimeInstanceContainer | null =
       null;
     private _editedInstanceDataList: InstanceData[] = [];
@@ -1744,15 +1761,11 @@ namespace gdjs {
     private _objectMover2D = new ObjectMover2D(this);
     private _objectMover3D = new ObjectMover3D(this);
 
-    private _wasMouseLeftButtonPressed = false;
-    private _wasMouseRightButtonPressed = false;
-    private _wasMouseMiddleButtonPressed = false;
-    private _pressedOriginalCursorX: float = 0;
-    private _pressedOriginalCursorY: float = 0;
+    _leftCursorButtonWatcher = new CursorButtonWatcher(0);
+    _rightCursorButtonWatcher = new CursorButtonWatcher(1);
+    _middleCursorButtonWatcher = new CursorButtonWatcher(2);
     private _previousCursorX: float = 0;
     private _previousCursorY: float = 0;
-    _pressedRightButtonTime: number = 0;
-    _pressedMiddleButtonTime: number = 0;
 
     private _lastClickOnObjectUnderCursor: {
       object: gdjs.RuntimeObject | null;
@@ -1766,6 +1779,7 @@ namespace gdjs {
 
     private _instancesEditorSettings: InstancesEditorSettings | null = null;
     private _toolbar: Toolbar;
+    private _cursorPositionStatus = new CursorPositionStatus();
     private _inGameEditorSettings: InGameEditorSettings;
     private _shortcuts: InGameEditorShortcuts = new InGameEditorShortcuts();
     private _isLeftMouseButtonCaptured = false;
@@ -2041,6 +2055,24 @@ namespace gdjs {
       this._currentScene.onGameResolutionResized();
     }
 
+    /**
+     * Unload the edited scene. Its objects must not be used once the resources
+     * they display are unloaded: until a scene is loaded again, the editor
+     * keeps showing the last rendered frame.
+     */
+    unloadCurrentScene() {
+      if (this._currentScene) {
+        this._currentScene.unloadScene();
+        this._currentScene = null;
+      }
+      this._editedInstanceContainer = null;
+      // Clear any reference to `RuntimeObject` from the unloaded scene.
+      this._selectionBoxes.clear();
+      this._hiddenInstanceMarkers.clear();
+      this._selectionControls.remove();
+      this._draggedNewObject = null;
+    }
+
     async switchToSceneOrVariant(
       editorId: string | null,
       sceneName: string | null,
@@ -2049,10 +2081,7 @@ namespace gdjs {
       eventsBasedObjectVariantName: string | null,
       editorCameraState: EditorCameraState | null
     ) {
-      if (this._currentScene) {
-        this._currentScene.unloadScene();
-        this._currentScene = null;
-      }
+      this.unloadCurrentScene();
       this._editedLocation = null;
       // The 3D scene is rebuilt and the inner area marker is lost in the process.
       this._threeInnerArea = null;
@@ -2062,11 +2091,6 @@ namespace gdjs {
       const previousEditorId = this._editorId;
       const previousSelectedLayerName = this._selectedLayerName;
       this._selectedLayerName = '';
-      // Clear any reference to `RuntimeObject` from the unloaded scene.
-      this._selectionBoxes.clear();
-      this._hiddenInstanceMarkers.clear();
-      this._selectionControls.remove();
-      this._draggedNewObject = null;
       const selectedObjectIds = this._selection
         .getSelectedObjects()
         .map((object) => object.persistentUuid)
@@ -2101,7 +2125,6 @@ namespace gdjs {
             const { scene, customObjectInstanceContainer } =
               sceneAndCustomObject;
             this._currentScene = scene;
-            this._editedInstanceContainer = customObjectInstanceContainer;
             if (
               this._innerArea &&
               !is3D(customObjectInstanceContainer.getOwner())
@@ -2125,6 +2148,7 @@ namespace gdjs {
         const sceneAndExtensionsData =
           this._runtimeGame.getSceneAndExtensionsData(sceneName);
         const newScene = new gdjs.RuntimeScene(this._runtimeGame);
+        this._editedInstanceContainer = newScene;
         newScene.loadFromScene(sceneAndExtensionsData, {
           skipCreatingInstances: !!externalLayoutName,
         });
@@ -2148,7 +2172,6 @@ namespace gdjs {
           editionSettings = sceneAndExtensionsData!.sceneData.uiSettings;
         }
         this._currentScene = newScene;
-        this._editedInstanceContainer = newScene;
         if (sceneAndExtensionsData) {
           editedLayerDataList = sceneAndExtensionsData.sceneData.layers;
         }
@@ -2241,6 +2264,17 @@ namespace gdjs {
         return null;
       }
 
+      const variantData = this.getRuntimeGame().getEventsBasedObjectVariantData(
+        eventsBasedObjectType,
+        eventsBasedObjectVariantName
+      );
+      if (!variantData) {
+        return null;
+      }
+      const variantInstances = variantData.instances;
+      // Create the custom object without its child-instances to set
+      // _editedInstanceContainer before onCreated is called on these child-instances.
+      variantData.instances = [];
       const scene = new gdjs.RuntimeScene(this._runtimeGame);
       scene.loadFromScene({
         sceneData: {
@@ -2369,6 +2403,9 @@ namespace gdjs {
         usedExtensionsWithVariablesData:
           this._runtimeGame.getGameData().eventsFunctionsExtensions,
       });
+      // Revert the temporary changes on the variant.
+      variantData.instances = variantInstances;
+
       const objects = scene.getObjects('Object');
       const object = objects ? objects[0] : null;
       if (!object) {
@@ -2378,6 +2415,14 @@ namespace gdjs {
       if (!customObject._instanceContainer) {
         return null;
       }
+      this._editedInstanceContainer = customObject._instanceContainer;
+      customObject._instanceContainer.createObjectsFrom(
+        variantInstances,
+        0,
+        0,
+        0,
+        true
+      );
       return {
         scene,
         customObjectInstanceContainer: customObject._instanceContainer,
@@ -2454,6 +2499,9 @@ namespace gdjs {
             : '2d-editor';
       }
       // end of compatibility code
+      // Selection boxes are drawn differently in 2D and 3D: they are created
+      // again at the next frame for the current mode.
+      this._removeSelectionBoxes();
       if (this.getEditorMode() === '3d-editor') {
         this._selectionControls2D.remove();
         this._selectionControls = this._selectionControls3D;
@@ -2672,6 +2720,16 @@ namespace gdjs {
     }
 
     /**
+     * Check if the left mouse button was just released, unless it was used to
+     * move the view (Space + drag, two fingers).
+     */
+    isCapturedLeftMouseButtonReleased(): boolean {
+      return this._capturedLeftMouseButton.isReleased(
+        this._runtimeGame.getInputManager()
+      );
+    }
+
+    /**
      * Show a toolbar for a tool of an extension, below the editor toolbar and
      * looking like it, during the next frame: call it at every frame while
      * it must be shown.
@@ -2817,6 +2875,10 @@ namespace gdjs {
         '--in-game-editor-visible-area-top',
         visibleScreenArea.minY * 100 + '%'
       );
+      domElementContainer.style.setProperty(
+        '--in-game-editor-visible-area-bottom',
+        (1 - visibleScreenArea.maxY) * 100 + '%'
+      );
     }
 
     private _focusOnSelection() {
@@ -2908,19 +2970,37 @@ namespace gdjs {
       if (!editedInstanceContainer) return null;
       let newObjectUnderCursor: gdjs.RuntimeObject | null = null;
       const addedObjects: Array<gdjs.RuntimeObject> = [];
+      const addedObjectsSourceInstances = new Map<
+        gdjs.RuntimeObject,
+        InstanceData
+      >();
       for (const selectedObject of this._selection.getSelectedObjects()) {
         const newObject = editedInstanceContainer.createObject(
           selectedObject.getName()
         );
         if (!newObject) return null;
         newObject.persistentUuid = gdjs.makeUuid();
+        // Copy what is not read from the object (flipping, opacity, animation, variables...).
+        const sourceInstance = this._getInstanceData(
+          selectedObject.persistentUuid
+        );
+        if (sourceInstance) {
+          newObject.extraInitializationFromInitialInstance(sourceInstance);
+          gdjs.RuntimeObject.applyInGameEditorMinimumOpacity(newObject);
+          addedObjectsSourceInstances.set(newObject, sourceInstance);
+        }
         newObject.setLayer(selectedObject.getLayer());
         newObject.setZOrder(selectedObject.getZOrder());
         newObject.setX(selectedObject.getX());
         newObject.setY(selectedObject.getY());
         newObject.setAngle(selectedObject.getAngle());
-        newObject.setWidth(selectedObject.getWidth());
-        newObject.setHeight(selectedObject.getHeight());
+        if (isTextObject(newObject) && isTextObject(selectedObject)) {
+          newObject.setWrapping(selectedObject.isWrapping());
+        }
+        newObject.setWidth(runtimeObjectHelper.getObjectWidth(selectedObject));
+        newObject.setHeight(
+          runtimeObjectHelper.getObjectHeight(selectedObject)
+        );
         if (is3D(newObject) && is3D(selectedObject)) {
           newObject.setZ(selectedObject.getZ());
           newObject.setRotationX(selectedObject.getRotationX());
@@ -2936,6 +3016,7 @@ namespace gdjs {
       this._selection.addAll(addedObjects);
       this._sendSelectionUpdate({
         addedObjects,
+        addedObjectsSourceInstances,
       });
       return newObjectUnderCursor;
     }
@@ -2978,7 +3059,10 @@ namespace gdjs {
         this._abortSelectionBox();
       }
       if (inputManager.isMouseButtonPressed(0) && canSelectionBoxBeUsed) {
-        if (this._wasMouseLeftButtonPressed && this._selectionBox) {
+        if (
+          !this._leftCursorButtonWatcher.isMouseButtonJustPressed() &&
+          this._selectionBox
+        ) {
           this._selectionBox.endPoint.set(
             this._getNormalizedScreenX(cursorX),
             this._getNormalizedScreenY(cursorY),
@@ -3135,20 +3219,34 @@ namespace gdjs {
         }
       }
 
+      // Keep the selection during a drag, so that the move is applied.
       if (
         inputManager.wasKeyJustPressed(ESC_KEY) &&
-        !this._isCustomEditorCapturingInputs
+        !this._isCustomEditorCapturingInputs &&
+        !inputManager.isMouseButtonPressed(0)
       ) {
         this._selection.clear();
         this._sendSelectionUpdate();
       }
 
+      // The drop-down menu applies to the selection: a right click on a
+      // selected object keeps it.
+      const isRightClickOnSelection =
+        this._isRightClick() &&
+        !!objectUnderCursor &&
+        this._selection.getSelectedObjects().includes(objectUnderCursor);
+
       // Left click: select the object under the cursor.
       if (
         !this._isLeftMouseButtonCaptured &&
         !this._isTransformControlsHovered &&
-        inputManager.isMouseButtonReleased(0) &&
-        this._hasCursorStayedStillWhilePressed({ toleranceRadius: 10 })
+        !isRightClickOnSelection &&
+        ((inputManager.isMouseButtonReleased(0) &&
+          this._leftCursorButtonWatcher.hasCursorStayedStillWhilePressed({
+            toleranceRadius: 10,
+          })) ||
+          // Update selection before openning drop-down menu
+          this._isRightClick())
       ) {
         if (!isShiftPressed(inputManager)) {
           this._selection.clear();
@@ -3319,17 +3417,13 @@ namespace gdjs {
         } else {
           const isLocked = this.isInstanceLocked(object);
 
-          const color =
-            instanceWireframeColor[
-              (isLocked ||
-              (!is3D(object) && this.getEditorMode() !== '2d-editor')
-                ? instanceStateFlag.locked
-                : 0) |
-                (isInSelection ? instanceStateFlag.selected : 0) |
-                (isHovered ? instanceStateFlag.hovered : 0)
-            ] || '#aaaaaa';
-
-          box.setColor(color);
+          box.setInstanceState(
+            (isLocked || (!is3D(object) && this.getEditorMode() !== '2d-editor')
+              ? instanceStateFlag.locked
+              : 0) |
+              (isInSelection ? instanceStateFlag.selected : 0) |
+              (isHovered ? instanceStateFlag.hovered : 0)
+          );
         }
       });
 
@@ -3364,13 +3458,16 @@ namespace gdjs {
     setSelectionVisible(visible: boolean) {
       this._isSelectionHidden = !visible;
       if (!visible) {
-        // Cleanup selection boxes
-        this._selectionBoxes.forEach((box) => {
-          box.setVisible(false);
-        });
-        this._selectionBoxes.clear();
+        this._removeSelectionBoxes();
         this._selectionControls.remove();
       }
+    }
+
+    private _removeSelectionBoxes() {
+      this._selectionBoxes.forEach((box) => {
+        box.setVisible(false);
+      });
+      this._selectionBoxes.clear();
     }
 
     activate(enable: boolean) {
@@ -3397,6 +3494,8 @@ namespace gdjs {
       hasSelectedObjectBeenModified?: boolean;
       isSendingBackSelectionForDefaultSize?: boolean;
       addedObjects?: Array<gdjs.RuntimeObject>;
+      /** The instances that the added objects are copies of. */
+      addedObjectsSourceInstances?: Map<gdjs.RuntimeObject, InstanceData>;
       removedObjects?: Array<gdjs.RuntimeObject>;
       objectToEdit?: gdjs.RuntimeObject | null;
     }) {
@@ -3441,10 +3540,19 @@ namespace gdjs {
               .filter(isDefined)
           : [];
 
+      const addedObjectsSourceInstances =
+        options && options.addedObjectsSourceInstances;
       const addedInstances =
         options && options.addedObjects
           ? options.addedObjects
-              .map((object) => this.getInstanceDataFromRuntimeObject(object))
+              .map((object) =>
+                this.getInstanceDataFromRuntimeObject(
+                  object,
+                  addedObjectsSourceInstances
+                    ? addedObjectsSourceInstances.get(object)
+                    : undefined
+                )
+              )
               .filter(isDefined)
           : [];
 
@@ -3473,7 +3581,8 @@ namespace gdjs {
     }
 
     private getInstanceDataFromRuntimeObject(
-      runtimeObject: gdjs.RuntimeObject
+      runtimeObject: gdjs.RuntimeObject,
+      sourceInstance?: InstanceData
     ): InstanceData | null {
       if (!runtimeObject.persistentUuid) return null;
 
@@ -3486,7 +3595,8 @@ namespace gdjs {
         ? undefined
         : runtimeObject.getOriginalDepth();
 
-      const oldData = this._getInstanceData(runtimeObject.persistentUuid);
+      const oldData =
+        sourceInstance || this._getInstanceData(runtimeObject.persistentUuid);
       const instanceData: InstanceData = {
         name: runtimeObject.getName(),
         zOrder: runtimeObject.getZOrder(),
@@ -3502,6 +3612,8 @@ namespace gdjs {
         rotationX: !is3D(runtimeObject)
           ? undefined
           : runtimeObject.getRotationX(),
+        // The default size of a text is the size of its text: it changes with
+        // the wrapping width, so it can't be compared to the instance size.
         customSize: width !== defaultWidth || height !== defaultHeight,
         width,
         height,
@@ -3519,8 +3631,8 @@ namespace gdjs {
         flippedX: oldData ? oldData.flippedX : undefined,
         flippedY: oldData ? oldData.flippedY : undefined,
         flippedZ: oldData ? oldData.flippedZ : undefined,
-        // TODO: how to transmit/should we transmit other properties?
-        numberProperties: [],
+        // Only known for a copy (from its source instance): the editor does not read them from the object.
+        numberProperties: sourceInstance ? sourceInstance.numberProperties : [],
         //@ts-ignore
         stringProperties: runtimeObject.getStringProperties
           ? //@ts-ignore
@@ -3528,7 +3640,7 @@ namespace gdjs {
           : [],
         behaviorOverridings:
           this.getBehaviorOverridingsFromRuntimeObject(runtimeObject),
-        initialVariables: [],
+        initialVariables: sourceInstance ? sourceInstance.initialVariables : [],
         // @ts-ignore
         defaultWidth,
         defaultHeight,
@@ -3764,34 +3876,24 @@ namespace gdjs {
       threeWindowMask.position.z = 0;
     }
 
+    private _isRightClick(): boolean {
+      return (
+        this._runtimeGame.getInputManager().isMouseButtonReleased(1) &&
+        this._rightCursorButtonWatcher.hasCursorStayedStillWhilePressed({
+          toleranceRadius: 10,
+        }) &&
+        !this._getEditorCamera().hasChangedWhileRightButtonPressed()
+      );
+    }
+
     private _handleContextMenu() {
       const inputManager = this._runtimeGame.getInputManager();
-      const isClick =
-        Date.now() - this._pressedRightButtonTime <=
-        pressAndReleaseForClickDuration;
-      if (inputManager.isMouseButtonReleased(1) && isClick) {
+      if (this._isRightClick()) {
         this._sendOpenContextMenu(
           inputManager.getCursorX(),
           inputManager.getCursorY()
         );
       }
-    }
-
-    _hasCursorStayedStillWhilePressed({
-      toleranceRadius,
-    }: {
-      toleranceRadius: float;
-    }) {
-      const inputManager = this._runtimeGame.getInputManager();
-      const deltaX = Math.abs(
-        this._pressedOriginalCursorX - inputManager.getCursorX()
-      );
-      const deltaY = Math.abs(
-        this._pressedOriginalCursorY - inputManager.getCursorY()
-      );
-      return (
-        deltaX * deltaX + deltaY * deltaY <= toleranceRadius * toleranceRadius
-      );
     }
 
     private _sendOpenContextMenu(cursorX: float, cursorY: float) {
@@ -3826,6 +3928,9 @@ namespace gdjs {
           alreadyHandledShortcut = true;
         } else if (inputManager.wasKeyJustPressed(X_KEY)) {
           this._sendCut();
+          alreadyHandledShortcut = true;
+        } else if (inputManager.wasKeyJustPressed(D_KEY)) {
+          this._sendDuplicate();
           alreadyHandledShortcut = true;
         }
       }
@@ -3871,6 +3976,12 @@ namespace gdjs {
       const debuggerClient = this._runtimeGame._debuggerClient;
       if (!debuggerClient) return;
       debuggerClient.sendCut();
+    }
+
+    private _sendDuplicate() {
+      const debuggerClient = this._runtimeGame._debuggerClient;
+      if (!debuggerClient) return;
+      debuggerClient.sendDuplicate();
     }
 
     private _forwardShortcutsToEditor(inputManager: gdjs.InputManager) {
@@ -3924,6 +4035,29 @@ namespace gdjs {
       }
     }
 
+    /**
+     * Add an instance of an object as if it was dropped at the center (or
+     * upper center) of the part of the view not covered by the editor panels.
+     */
+    addNewInstanceInVisibleArea(
+      name: string,
+      targetPosition: 'center' | 'upperCenter'
+    ) {
+      const inputManager = this._runtimeGame.getInputManager();
+      const cursorX = inputManager.getCursorX();
+      const cursorY = inputManager.getCursorY();
+      const { minX, minY, maxX, maxY } = this._visibleScreenArea;
+      inputManager._setCursorPosition(
+        ((minX + maxX) / 2) * this._runtimeGame.getGameResolutionWidth(),
+        (minY +
+          (maxY - minY) * (targetPosition === 'upperCenter' ? 0.25 : 0.5)) *
+          this._runtimeGame.getGameResolutionHeight()
+      );
+      this.dragNewInstance({ name, dropped: false, isAltPressed: false });
+      this.dragNewInstance({ name, dropped: true, isAltPressed: false });
+      inputManager._setCursorPosition(cursorX, cursorY);
+    }
+
     dragNewInstance({
       name,
       dropped,
@@ -3949,6 +4083,10 @@ namespace gdjs {
       }
 
       if (!this._draggedNewObject) {
+        // The object can still be unknown if the game was not reloaded yet
+        // after the object was created or renamed. Don't let `createObject`
+        // fall back on a placeholder that would be added to the scene.
+        if (!editedInstanceContainer.isObjectRegistered(name)) return;
         editedInstanceContainer._setLayerDefaultZOrders();
         const newObject = editedInstanceContainer.createObject(name);
         if (!newObject) return;
@@ -4032,7 +4170,8 @@ namespace gdjs {
       if (dropped) {
         if (this._draggedNewObject) {
           const isLayer3D = selectedLayer.getRenderer().getThreeGroup();
-          if (isLayer3D) {
+          // In the 3D editor, the cursor can be behind the camera or beyond what is rendered.
+          if (isLayer3D && this.getEditorMode() === '3d-editor') {
             const cameraX = selectedLayer.getCameraX();
             const cameraY = selectedLayer.getCameraY();
             const cameraZ = getCameraZ(
@@ -4078,6 +4217,9 @@ namespace gdjs {
               return;
             }
           }
+          // Select it to be ready to edit it, like painting a tile map.
+          this._selection.clear();
+          this._selection.add(this._draggedNewObject);
           this._sendSelectionUpdate({
             addedObjects: [this._draggedNewObject],
           });
@@ -4233,6 +4375,10 @@ namespace gdjs {
       if (!this._isSelectionHidden) {
         this._selectionControls.forceUpdate();
       }
+      // Always send back default size to make sure the side panel display the
+      // right size. This is particulary useful when text object size are reset
+      // since their default size changes.
+      this._sendSelectionUpdate({ isSendingBackSelectionForDefaultSize: true });
     }
 
     addInstances(instances: Array<InstanceData>) {
@@ -4480,7 +4626,7 @@ namespace gdjs {
       // by the editor: the meshes of custom objects are only updated by their
       // events, and their position before being rendered. Frames are not
       // rendered while the editor is hidden.
-      this._currentScene._updateObjectsForInGameEditor();
+      editedInstanceContainer._updateObjectsForInGameEditor();
       this._currentScene._updateObjectsPreRender();
       const includedObjectNames = request.includedObjectNames
         ? new Set(request.includedObjectNames)
@@ -4709,11 +4855,14 @@ namespace gdjs {
         let topVisibleLayer: gdjs.RuntimeLayer | null = null;
         let topLayerIndex = 0;
         for (const object of editedInstanceContainer.getAdhocListOfAllInstances()) {
-          if (is3D(object) || !cursorOnObject(object)) {
+          if (
+            is3D(object) ||
+            !this._isInstanceSelectable(object) ||
+            !cursorOnObject(object)
+          ) {
             continue;
           }
           const layer = editedInstanceContainer.getLayer(object.getLayer());
-          if (!layer.isVisible()) continue;
           const layerIndex =
             editedInstanceContainer._orderedLayers.indexOf(layer);
           if (
@@ -4871,14 +5020,6 @@ namespace gdjs {
       }
     }
 
-    // TODO Shouldit alsocheck `isCapturedLeftMouseButtonPressed`?
-    isMouseLeftButtonJustPressed() {
-      const inputManager = this._runtimeGame.getInputManager();
-      return (
-        !this._wasMouseLeftButtonPressed && inputManager.isMouseButtonPressed(0)
-      );
-    }
-
     updateAndRender() {
       if (!this._unregisterContextLostListener) {
         this._setupWebGLContextLostListener();
@@ -4904,23 +5045,9 @@ namespace gdjs {
       this._windowHadFocus = hasWindowFocus;
 
       // Update the state of the mouse/cursor for this frame.
-      const mouseLeftButtonJustPressed = this.isMouseLeftButtonJustPressed();
-      const mouseRightButtonJustPressed =
-        !this._wasMouseRightButtonPressed &&
-        inputManager.isMouseButtonPressed(1);
-      const mouseMiddleButtonJustPressed =
-        !this._wasMouseMiddleButtonPressed &&
-        inputManager.isMouseButtonPressed(2);
-      if (mouseLeftButtonJustPressed || mouseRightButtonJustPressed) {
-        this._pressedOriginalCursorX = inputManager.getCursorX();
-        this._pressedOriginalCursorY = inputManager.getCursorY();
-      }
-      if (mouseRightButtonJustPressed) {
-        this._pressedRightButtonTime = Date.now();
-      }
-      if (mouseMiddleButtonJustPressed) {
-        this._pressedMiddleButtonTime = Date.now();
-      }
+      this._leftCursorButtonWatcher.step(this);
+      this._rightCursorButtonWatcher.step(this);
+      this._middleCursorButtonWatcher.step(this);
 
       // Note: don't add more logic here. Instead, create a new method
       // to handle what you need, possibly with a dedicated class to abstract it.
@@ -4963,20 +5090,28 @@ namespace gdjs {
         .getDomElementContainer();
       if (domElementContainer) {
         this._toolbar.render(domElementContainer);
+        this._cursorPositionStatus.render(
+          domElementContainer,
+          this.getEditorMode() === '2d-editor' &&
+            inputManager.isMouseInsideCanvas()
+            ? this._getProjectedCursor()
+            : null
+        );
       }
 
       // Prepare state of the mouse/cursor for the next frame.
-      this._wasMouseLeftButtonPressed = inputManager.isMouseButtonPressed(0);
-      this._wasMouseRightButtonPressed = inputManager.isMouseButtonPressed(1);
-      this._wasMouseMiddleButtonPressed = inputManager.isMouseButtonPressed(2);
       this._previousCursorX = inputManager.getMouseX();
       this._previousCursorY = inputManager.getMouseY();
       // Tools capture the button again at each frame if they still need it.
       this._isLeftMouseButtonCaptured = false;
       this._isCustomEditorCapturingInputs = false;
 
-      if (this._currentScene) {
-        this._currentScene._updateObjectsForInGameEditor();
+      const editedInstanceContainer = this.getEditedInstanceContainer();
+      if (this._currentScene && editedInstanceContainer) {
+        // Only the edited container: when a variant is edited, updating the
+        // scene would update its custom object, which steps the behaviors of
+        // the edited instances (like anchors) and moves them.
+        editedInstanceContainer._updateObjectsForInGameEditor();
         for (let i = 0; i < gdjs.callbacksInGameEditorPostStep.length; ++i) {
           try {
             gdjs.callbacksInGameEditorPostStep[i](this);
@@ -4995,6 +5130,51 @@ namespace gdjs {
 
     _getEditorCamera(): EditorCamera {
       return this._editorCamera;
+    }
+  }
+
+  /**
+   * Display the cursor position in the scene, like the legacy 2D editor,
+   * to help measuring distances.
+   */
+  class CursorPositionStatus {
+    private _element: HTMLDivElement | null = null;
+    private _displayedText = '';
+
+    render(parent: HTMLElement, cursorPosition: FloatPoint | null) {
+      if (!this._element || this._element.parentElement !== parent) {
+        if (this._element) this._element.remove();
+        const element = document.createElement('div');
+        element.style.cssText = [
+          'position: fixed',
+          'right: calc(var(--in-game-editor-visible-area-right, 0%) + 15px)',
+          'bottom: calc(var(--in-game-editor-visible-area-bottom, 0%) + 15px)',
+          'color: #ddd',
+          "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen-Sans, Ubuntu, 'Helvetica Neue', Helvetica, sans-serif",
+          'font-size: 14px',
+          'font-weight: 600',
+          // Readable over any scene content.
+          'text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 2px #000, 0 0 4px #000',
+          'letter-spacing: 0.5px',
+          // Same width for all digits, so the text does not jitter.
+          'font-variant-numeric: tabular-nums',
+          'white-space: pre',
+          'pointer-events: none',
+          'user-select: none',
+        ].join(';');
+        parent.appendChild(element);
+        this._element = element;
+        this._displayedText = '';
+      }
+
+      const text = cursorPosition
+        ? `X ${cursorPosition[0].toFixed(0)}   Y ${cursorPosition[1].toFixed(0)}`
+        : '';
+      if (text !== this._displayedText) {
+        this._displayedText = text;
+        this._element.textContent = text;
+        this._element.style.display = text ? 'block' : 'none';
+      }
     }
   }
 
@@ -5537,9 +5717,106 @@ namespace gdjs {
     }
   }
 
+  class CursorButtonWatcher {
+    private mouseButton: integer;
+    private wasMouseButtonPressed = false;
+    private _isMouseButtonJustPressed = false;
+    private pressedButtonTime = 0;
+    private deltaX = 0;
+    private deltaY = 0;
+    /** The farthest the cursor went from where the button was pressed. */
+    private maxDistanceSquared = 0;
+    private lastCursorX: float = 0;
+    private lastCursorY: float = 0;
+    private _hasHadMultipleTouches = false;
+
+    constructor(mouseButton: integer) {
+      this.mouseButton = mouseButton;
+    }
+
+    step(editor: gdjs.InGameEditor) {
+      const game = editor.getRuntimeGame();
+      const inputManager = game.getInputManager();
+      const renderer = game.getRenderer();
+
+      const isMouseButtonPressed = inputManager.isMouseButtonPressed(
+        this.mouseButton
+      );
+      const isMouseButtonReleased = inputManager.isMouseButtonReleased(
+        this.mouseButton
+      );
+      const cursorX = inputManager.getCursorX();
+      const cursorY = inputManager.getCursorY();
+      const touchCount = getCurrentTouchIdentifiers(inputManager).length;
+
+      this._isMouseButtonJustPressed =
+        isMouseButtonPressed && !this.wasMouseButtonPressed;
+
+      if (touchCount >= 2) {
+        this._hasHadMultipleTouches = true;
+      }
+      if (isMouseButtonPressed) {
+        if (!this.wasMouseButtonPressed) {
+          this.pressedButtonTime = Date.now();
+        }
+        if (renderer.isPointerLocked()) {
+          this.deltaX += inputManager.getMouseMovementX();
+          this.deltaY += inputManager.getMouseMovementY();
+        } else if (this.wasMouseButtonPressed) {
+          // A finger moves the cursor where it touches in the frame it presses
+          // the button: this jump is not a move.
+          this.deltaX += cursorX - this.lastCursorX;
+          this.deltaY += cursorY - this.lastCursorY;
+        }
+        this.maxDistanceSquared = Math.max(
+          this.maxDistanceSquared,
+          this.deltaX * this.deltaX + this.deltaY * this.deltaY
+        );
+      } else if (!isMouseButtonReleased) {
+        // Let callers run checks at released.
+        this.pressedButtonTime = 0;
+        this.deltaX = 0;
+        this.deltaY = 0;
+        this.maxDistanceSquared = 0;
+        // Each finger lifted releases the button: the gesture only ends
+        // when the last one is lifted.
+        if (touchCount === 0) {
+          this._hasHadMultipleTouches = false;
+        }
+      }
+
+      this.wasMouseButtonPressed = isMouseButtonPressed;
+      this.lastCursorX = cursorX;
+      this.lastCursorY = cursorY;
+    }
+
+    hasCursorStayedStillWhilePressed({
+      toleranceRadius,
+    }: {
+      toleranceRadius: float;
+    }) {
+      // Fingers moving the view are not a click, even when they come back
+      // where they started.
+      return (
+        !this._hasHadMultipleTouches &&
+        this.maxDistanceSquared <= toleranceRadius * toleranceRadius
+      );
+    }
+
+    // TODO Should it also check `isCapturedLeftMouseButtonPressed`?
+    isMouseButtonJustPressed() {
+      return this._isMouseButtonJustPressed;
+    }
+
+    getPressedDuration() {
+      return this.pressedButtonTime ? Date.now() - this.pressedButtonTime : 0;
+    }
+  }
+
   class EditorGrid {
     editor: gdjs.InGameEditor;
     gridHelper: THREE.GridHelper;
+    gridGroup: THREE.Group;
     isVisible = true;
     normal: 'Z' | 'Y' | 'X' = 'Z';
     position = new THREE.Vector3();
@@ -5562,6 +5839,7 @@ namespace gdjs {
     constructor(editor: gdjs.InGameEditor) {
       this.editor = editor;
       this.gridHelper = new THREE.GridHelper();
+      this.gridGroup = new THREE.Group();
     }
 
     setSettings(instancesEditorSettings: InstancesEditorSettings): void {
@@ -5575,10 +5853,10 @@ namespace gdjs {
       this.gridOffsetX = instancesEditorSettings.gridOffsetX || 0;
       this.gridOffsetY = instancesEditorSettings.gridOffsetY || 0;
       this.gridOffsetZ = instancesEditorSettings.gridOffsetZ || 0;
-      this.gridColor = instancesEditorSettings.gridColor;
-      this.gridAlpha = instancesEditorSettings.gridAlpha;
-      this.isSnappingEnabledByDefault = instancesEditorSettings.snap;
-      this.gridType = instancesEditorSettings.gridType;
+      this.gridColor = instancesEditorSettings.gridColor || 0;
+      this.gridAlpha = instancesEditorSettings.gridAlpha || 0.5;
+      this.isSnappingEnabledByDefault = !!instancesEditorSettings.snap;
+      this.gridType = instancesEditorSettings.gridType || 'rectangular';
       this.divisionsCount = 10;
       this.editorMode = this.editor.getEditorMode();
       this.rebuildGrid();
@@ -5587,6 +5865,10 @@ namespace gdjs {
     setDivisionsCount(divisionsCount: integer): void {
       // Make sure the there is a line at the center.
       divisionsCount = Math.ceil(divisionsCount / 2) * 2;
+      if (this.gridType === 'isometric') {
+        // Make sure the there is NOT a line at the center.
+        divisionsCount++;
+      }
       if (this.divisionsCount === divisionsCount) {
         return;
       }
@@ -5609,15 +5891,24 @@ namespace gdjs {
       if (this.editorMode === '2d-editor') {
         this.gridHelper.material.depthTest = false;
         this.gridHelper.renderOrder = Number.MAX_SAFE_INTEGER;
+        if (this.gridType === 'isometric') {
+          this.gridHelper.rotation.y = Math.PI / 4;
+          // Make the losange stretches into a 1x1 square.
+          const scale = Math.sqrt(2) / 2;
+          this.gridHelper.scale.set(scale, 1, scale);
+        }
       } else {
         this.gridHelper.material.depthTest = true;
         this.gridHelper.renderOrder = 0;
       }
       this.gridHelper.rotation.order = 'ZYX';
+      this.gridGroup.clear();
+      this.gridGroup.add(this.gridHelper);
+      this.gridGroup.rotation.order = 'ZYX';
       this.updateVisibility();
       this.updateLocation();
       if (this.threeScene) {
-        this.threeScene.add(this.gridHelper);
+        this.threeScene.add(this.gridGroup);
       }
     }
 
@@ -5625,25 +5916,25 @@ namespace gdjs {
       const { gridWidth, gridHeight, gridDepth } = this;
       const { x, y, z } = this.position;
       if (this.normal === 'X') {
-        this.gridHelper.rotation.set(0, 0, Math.PI / 2);
-        this.gridHelper.scale.set(gridWidth, 1, gridDepth || 0);
-        this.gridHelper.position.set(
+        this.gridGroup.rotation.set(0, 0, Math.PI / 2);
+        this.gridGroup.scale.set(gridWidth, 1, gridDepth || 0);
+        this.gridGroup.position.set(
           x,
           this.getSnappedY(y),
           this.getSnappedZ(z)
         );
       } else if (this.normal === 'Y') {
-        this.gridHelper.rotation.set(0, 0, 0);
-        this.gridHelper.scale.set(gridHeight, 1, gridDepth || 0);
-        this.gridHelper.position.set(
+        this.gridGroup.rotation.set(0, 0, 0);
+        this.gridGroup.scale.set(gridHeight, 1, gridDepth || 0);
+        this.gridGroup.position.set(
           this.getSnappedX(x),
           y,
           this.getSnappedZ(z)
         );
       } else {
-        this.gridHelper.rotation.set(Math.PI / 2, 0, 0);
-        this.gridHelper.scale.set(gridWidth, 1, gridHeight);
-        this.gridHelper.position.set(
+        this.gridGroup.rotation.set(Math.PI / 2, 0, 0);
+        this.gridGroup.scale.set(gridWidth, 1, gridHeight);
+        this.gridGroup.position.set(
           this.getSnappedX(x),
           this.getSnappedY(y),
           z
@@ -5653,8 +5944,8 @@ namespace gdjs {
 
     setTreeScene(threeScene: THREE.Scene): void {
       this.threeScene = threeScene;
-      this.gridHelper.removeFromParent();
-      threeScene.add(this.gridHelper);
+      this.gridGroup.removeFromParent();
+      threeScene.add(this.gridGroup);
     }
 
     setVisible(isVisible: boolean): void {
@@ -5669,11 +5960,11 @@ namespace gdjs {
     setNormal(normal: 'X' | 'Y' | 'Z') {
       this.normal = normal;
       if (this.normal === 'X') {
-        this.gridHelper.rotation.set(0, 0, Math.PI / 2);
+        this.gridGroup.rotation.set(0, 0, Math.PI / 2);
       } else if (this.normal === 'Y') {
-        this.gridHelper.rotation.set(0, 0, 0);
+        this.gridGroup.rotation.set(0, 0, 0);
       } else {
-        this.gridHelper.rotation.set(Math.PI / 2, 0, 0);
+        this.gridGroup.rotation.set(Math.PI / 2, 0, 0);
       }
       this.updateLocation();
     }
@@ -5859,6 +6150,7 @@ namespace gdjs {
     cameraControl2D: CameraControl2D;
     private _hasChanged = false;
     private _hadChanged = false;
+    private _hasChangedWhileRightButtonPressed = false;
 
     constructor(editor: gdjs.InGameEditor) {
       this.editor = editor;
@@ -6186,6 +6478,12 @@ namespace gdjs {
         this.cameraControl2D.step();
       }
 
+      if (inputManager.isMouseButtonPressed(1)) {
+        if (this._hasChanged) this._hasChangedWhileRightButtonPressed = true;
+      } else if (!inputManager.isMouseButtonReleased(1)) {
+        this._hasChangedWhileRightButtonPressed = false;
+      }
+
       if (this._hadChanged && !this._hasChanged) {
         this._sendCameraState();
       }
@@ -6211,10 +6509,10 @@ namespace gdjs {
       // but only after the delay to ensure it's not a click.
       if (
         (isRightButtonPressed &&
-          Date.now() - this.editor._pressedRightButtonTime >
+          this.editor._rightCursorButtonWatcher.getPressedDuration() >
             pressAndReleaseForClickDuration) ||
         (isMiddleButtonPressed &&
-          Date.now() - this.editor._pressedMiddleButtonTime >
+          this.editor._middleCursorButtonWatcher.getPressedDuration() >
             pressAndReleaseForClickDuration)
       ) {
         renderer.requestPointerLock('in-game-editor');
@@ -6232,8 +6530,30 @@ namespace gdjs {
       this._hasChanged = true;
     }
 
+    /**
+     * The right button also moves the camera (rotating it, or flying with
+     * the keyboard while it's held): it's then not a click.
+     */
+    hasChangedWhileRightButtonPressed(): boolean {
+      return this._hasChangedWhileRightButtonPressed;
+    }
+
     updateCamera(currentScene: RuntimeScene, layer: RuntimeLayer): void {
       this.getActiveCamera().updateCamera(currentScene, layer);
+
+      // The camera of the 2D editor moves away from the 2D plane when zooming
+      // out: the far plane follows it, so that the plane and what the game
+      // shows behind it stay visible at any zoom.
+      const layerRenderer = layer.getRenderer();
+      const threeCamera = layerRenderer.getThreeCamera();
+      const distanceToPlane =
+        this.editor.getEditorMode() === '2d-editor' &&
+        threeCamera instanceof THREE.PerspectiveCamera
+          ? layer.getCameraZ(threeCamera.fov)
+          : 0;
+      layerRenderer.setCamera3DFarPlaneDistance(
+        distanceToPlane + layer.getInitialCamera3DFarPlaneDistance()
+      );
     }
 
     zoomBy(zoomInFactor: float): void {
@@ -6259,7 +6579,7 @@ namespace gdjs {
         this.editor.getEditorMode() === '2d-editor' ||
         shouldApplyToAllEditorMode
       ) {
-        this.cameraControl2D.cameraZoom = zoom;
+        this.cameraControl2D.setCameraZoom(zoom);
       }
       this.onHasCameraChanged();
     }
@@ -7196,7 +7516,9 @@ namespace gdjs {
             // Pinch: zoom forward/backward based on distance delta
             const dist = getTouchesDistance(inputManager);
             if (dist !== 0 && this._gestureLastDistance !== 0) {
-              this.cameraZoom *= dist / this._gestureLastDistance;
+              this.setCameraZoom(
+                (this.cameraZoom * dist) / this._gestureLastDistance
+              );
               this._gestureLastDistance = dist;
             }
           }
@@ -7230,7 +7552,11 @@ namespace gdjs {
         return;
       }
       setCameraZ(currentScene, cameraZ, '', 0);
-      this.cameraZoom = currentScene.getLayer('').getCameraZoom();
+      this.setCameraZoom(currentScene.getLayer('').getCameraZoom());
+    }
+
+    setCameraZoom(zoom: float): void {
+      this.cameraZoom = gdjs.evtTools.common.clamp(zoom, minZoom2D, maxZoom2D);
     }
 
     /**
@@ -7252,7 +7578,7 @@ namespace gdjs {
         0
       );
 
-      this.cameraZoom *= zoomFactor;
+      this.setCameraZoom(this.cameraZoom * zoomFactor);
       currentScene.getLayer('').setCameraZoom(this.cameraZoom);
 
       const afterZoomCursorX = gdjs.evtTools.input.getCursorX(
@@ -7282,7 +7608,7 @@ namespace gdjs {
     }
 
     zoomBy(zoomFactor: float): void {
-      this.cameraZoom *= zoomFactor;
+      this.setCameraZoom(this.cameraZoom * zoomFactor);
       this._editorCamera.onHasCameraChanged();
     }
 
@@ -7299,7 +7625,7 @@ namespace gdjs {
     _restoreCameraState(cameraState: EditorCameraState2D): void {
       this.cameraCenterX = cameraState.centerX;
       this.cameraCenterY = cameraState.centerY;
-      this.cameraZoom = cameraState.zoom;
+      this.setCameraZoom(cameraState.zoom);
       this._editorCamera.onHasCameraChanged();
     }
   }
@@ -7434,7 +7760,8 @@ namespace gdjs {
     update(): void;
     setVisible(visible: boolean): void;
     setLayer(layer: number): void;
-    setColor(color: THREE.ColorRepresentation): void;
+    /** @param instanceState A combination of `instanceStateFlag`. */
+    setInstanceState(instanceState: number): void;
   }
   class ObjectSelectionBoxHelper3D implements ObjectSelectionBoxHelper {
     editor: gdjs.InGameEditor;
@@ -7522,8 +7849,10 @@ namespace gdjs {
       this.boxHelper.layers.set(layer);
     }
 
-    setColor(color: THREE.ColorRepresentation): void {
-      this.boxHelper.material.color.set(color);
+    setInstanceState(instanceState: number): void {
+      this.boxHelper.material.color.set(
+        instanceWireframeColor[instanceState] || '#aaaaaa'
+      );
       this.boxHelper.material.needsUpdate = true;
     }
   }
@@ -7593,9 +7922,23 @@ namespace gdjs {
       }
     }
 
-    setColor(color: THREE.ColorRepresentation): void {
-      this.area.setStrokeColor(color);
-      this.area.setFillColor(color);
+    setInstanceState(instanceState: number): void {
+      // Same styles as the legacy 2D editor: a strong color filling the whole
+      // instance area is tiring for the eyes when moving the cursor over
+      // large instances like backgrounds.
+      if (instanceState & instanceStateFlag.selected) {
+        const color =
+          instanceState & instanceStateFlag.locked ? '#bc5753' : '#6868e8';
+        this.area.setFillColor(color);
+        this.area.setFillOpacity(0.24);
+        this.area.setStrokeColor(color);
+        this.area.setStrokeOpacity(0.8);
+      } else {
+        this.area.setFillColor('#eeeeff');
+        this.area.setFillOpacity(0.08);
+        this.area.setStrokeColor('#000000');
+        this.area.setStrokeOpacity(0.8);
+      }
     }
   }
 
@@ -8233,6 +8576,9 @@ namespace gdjs {
       // keep handling (and raycasting on) all the pointer events, making the
       // editor slower and slower and interfering with the new controls.
       this.threeTransformControls.dispose();
+      // Controls removed while dragged, by a second finger or Space to move the
+      // view, never tell the drag ended: end the move to send it to the IDE.
+      this._selectionControlsMovementTotalDelta = null;
       this.dummyThreeObject.removeFromParent();
       this.editor.getEditorGrid().setVisible(false);
       this._isShown = false;
@@ -8351,7 +8697,9 @@ namespace gdjs {
         // stacking a copy on the original with a Ctrl+click.
         if (
           this._objectToDuplicateOnDrag &&
-          !this.editor._hasCursorStayedStillWhilePressed({ toleranceRadius: 3 })
+          !this.editor._leftCursorButtonWatcher.hasCursorStayedStillWhilePressed(
+            { toleranceRadius: 3 }
+          )
         ) {
           const object = this.editor._duplicateSelectedObjects(
             this._objectToDuplicateOnDrag
@@ -8619,9 +8967,9 @@ namespace gdjs {
       editorGrid.setDivisionsCount(
         Math.floor(
           Math.max(
-            game.getGameResolutionWidth() /
-              (editorGrid.gridHeight * zoomFactor),
-            game.getGameResolutionHeight() / (editorGrid.gridWidth * zoomFactor)
+            game.getGameResolutionWidth() / (editorGrid.gridWidth * zoomFactor),
+            game.getGameResolutionHeight() /
+              (editorGrid.gridHeight * zoomFactor)
           )
         ) + 1
       );
@@ -8701,7 +9049,7 @@ namespace gdjs {
 
     private _hasActuallyMoved = false;
     private _objectMover: ObjectMover2D;
-    hasDuplicatedSelection = false;
+    canDuplicatSelection = true;
     isHovered = false;
 
     constructor(objectMover: ObjectMover2D) {
@@ -8903,7 +9251,7 @@ namespace gdjs {
           if (objectUnderCursor) {
             // Allow to grab objects that are not selected.
             if (
-              editor.isMouseLeftButtonJustPressed() &&
+              editor._leftCursorButtonWatcher.isMouseButtonJustPressed() &&
               !editor.isLeftMouseButtonCaptured() &&
               !isShiftPressed(inputManager) &&
               !editor.getSelectedObjects().includes(objectUnderCursor)
@@ -8911,7 +9259,10 @@ namespace gdjs {
               editor._selection.clear();
               editor._selection.add(objectUnderCursor);
             }
-            isAreaHovered = true;
+            // An object left out of the selection (Shift is pressed) can't be used to drag it.
+            isAreaHovered = editor
+              .getSelectedObjects()
+              .includes(objectUnderCursor);
           }
         }
       }
@@ -8937,7 +9288,7 @@ namespace gdjs {
       }
 
       if (
-        editor.isMouseLeftButtonJustPressed() &&
+        editor._leftCursorButtonWatcher.isMouseButtonJustPressed() &&
         !editor.isLeftMouseButtonCaptured()
       ) {
         this.state = 'idle';
@@ -8954,7 +9305,7 @@ namespace gdjs {
           this.state = 'rotating';
         } else if (isAreaHovered) {
           this.state = 'panning';
-          this.hasDuplicatedSelection = false;
+          this.canDuplicatSelection = true;
         }
         if (this.state !== 'idle') {
           this.initialCursorPosition[0] = gdjs.evtTools.input.getCursorX(
@@ -8979,17 +9330,27 @@ namespace gdjs {
         return;
       }
       editor.captureLeftMouseButton();
+      // A second finger moves the view: the selection keeps what was done
+      // before, instead of following the cursor, which jumps to that finger.
+      if (!editor.isCapturedLeftMouseButtonPressed()) {
+        return;
+      }
       const editorGrid = editor.getEditorGrid();
       if (this.state === 'panning') {
         // Only duplicate once the cursor has moved, to avoid silently
         // stacking a copy on the original with a Ctrl+click.
         if (
-          isControlOrCmdPressed(inputManager) &&
-          !this.hasDuplicatedSelection &&
-          !editor._hasCursorStayedStillWhilePressed({ toleranceRadius: 3 })
+          this.canDuplicatSelection &&
+          !editor._leftCursorButtonWatcher.hasCursorStayedStillWhilePressed({
+            toleranceRadius: 3,
+          })
         ) {
-          editor._duplicateSelectedObjects();
-          this.hasDuplicatedSelection = true;
+          if (isControlOrCmdPressed(inputManager)) {
+            editor._duplicateSelectedObjects();
+          }
+          // Don't duplicate the object if it has already started to move or
+          // has already been duplicated.
+          this.canDuplicatSelection = false;
         }
 
         const cursorX = gdjs.evtTools.input.getCursorX(currentScene, '', 0);
@@ -9287,6 +9648,70 @@ namespace gdjs {
   }
 
   export namespace InGameEditor {
+    /**
+     * Shown by the editor instead of the game loading screen, so that the last
+     * rendered frame stays visible while assets are loaded.
+     */
+    export class LoadingIndicator implements gdjs.LoadingScreen {
+      private _element: HTMLDivElement | null = null;
+      private _arc: SVGCircleElement | null = null;
+
+      constructor(runtimeGameRenderer: gdjs.RuntimeGameRenderer) {
+        const parent = runtimeGameRenderer.getDomElementContainer();
+        if (!parent) return;
+        const element = document.createElement('div');
+        element.className = 'InGameEditor-LoadingIndicator';
+        element.style.cssText = [
+          'position: fixed',
+          'top: calc(var(--in-game-editor-visible-area-top, 0%) + 15px)',
+          'right: calc(var(--in-game-editor-visible-area-right, 0%) + 15px)',
+          'width: 32px',
+          'height: 32px',
+          'pointer-events: none',
+        ].join(';');
+        element.innerHTML = `<svg viewBox="0 0 32 32" width="32" height="32">
+          <circle cx="16" cy="16" r="16" fill="rgba(0, 0, 0, 0.5)" />
+          <circle cx="16" cy="16" r="10" fill="none" stroke="rgba(255, 255, 255, 0.25)" stroke-width="3" />
+          <circle cx="16" cy="16" r="10" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" pathLength="100" />
+        </svg>`;
+        this._arc = element.querySelectorAll('circle')[2];
+        this.setPercent(0);
+        // Quick loadings show nothing.
+        element.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration: 200,
+          delay: 300,
+          fill: 'both',
+        });
+        // The arc turns to show that loading goes on, even on a big file.
+        element
+          .querySelector('svg')!
+          .animate(
+            [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+            { duration: 1000, iterations: Infinity }
+          );
+        parent.appendChild(element);
+        this._element = element;
+      }
+
+      setPercent(percent: float): void {
+        if (!this._arc) return;
+        // The arc is never empty, to stay visible at 0%.
+        const length = 10 + 0.9 * percent;
+        this._arc.setAttribute('stroke-dasharray', `${length} 100`);
+      }
+
+      renderIfNeeded(): boolean {
+        // Nothing is rendered in the game canvas.
+        return false;
+      }
+
+      unload(): Promise<void> {
+        if (this._element) this._element.remove();
+        this._element = null;
+        return Promise.resolve();
+      }
+    }
+
     export class ThreeSquare extends THREE.Object3D {
       private contourLine: THREE.LineSegments<
         THREE.BufferGeometry,

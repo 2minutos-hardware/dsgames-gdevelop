@@ -91,10 +91,15 @@ describe('gdjs.InGameEditor selection', function () {
   });
 
   /**
+   * @typedef {{editorMode?: '2d-editor' | '3d-editor', isLayerLocked?: boolean}} EditorOptions
+   */
+
+  /**
    * @param {Array<InstanceData>} instances
+   * @param {EditorOptions} options
    * @returns {LayoutData}
    */
-  const createSceneData = (instances) => ({
+  const createSceneData = (instances, { editorMode, isLayerLocked }) => ({
     name: 'Scene',
     mangledName: 'Scene',
     title: '',
@@ -123,6 +128,7 @@ describe('gdjs.InGameEditor selection', function () {
         camera3DFarPlaneDistance: 10000,
         camera3DFieldOfView: 45,
         cameraType: 'perspective',
+        isLocked: isLayerLocked,
       },
     ],
     objects: [cubeObjectData, spriteObjectData],
@@ -140,17 +146,19 @@ describe('gdjs.InGameEditor selection', function () {
       gridAlpha: 1,
       snap: false,
       windowMask: false,
+      editorMode,
     },
   });
 
   /**
    * Create an editor showing the game area.
    * @param {Array<InstanceData>} instances
+   * @param {EditorOptions} options
    * @returns {Promise<gdjs.InGameEditor>}
    */
-  const createInGameEditor = async (instances) => {
+  const createInGameEditor = async (instances, options = {}) => {
     const projectData = gdjs.createProjectData({
-      layouts: [createSceneData(instances)],
+      layouts: [createSceneData(instances, options)],
     });
     runtimeGame = new gdjs.RuntimeGame(projectData, {
       initialRuntimeGameStatus: {
@@ -162,6 +170,16 @@ describe('gdjs.InGameEditor selection', function () {
         eventsBasedObjectType: null,
         eventsBasedObjectVariantName: null,
         editorId: 'scene-editor',
+      },
+      inGameEditorSettings: {
+        theme: {
+          iconButtonSelectedBackgroundColor: 'black',
+          iconButtonSelectedColor: 'black',
+          toolbarBackgroundColor: 'black',
+          toolbarSeparatorColor: 'black',
+          textColorPrimary: 'black',
+        },
+        isRealTime2DEditorEnabled: options.editorMode === '2d-editor',
       },
     });
     // The scene has no resources to load, and the loading screen needs images.
@@ -252,5 +270,422 @@ describe('gdjs.InGameEditor selection', function () {
     clickAtCenter(inGameEditor);
 
     expect(getSelectedObjectNames(inGameEditor)).to.eql(['Sprite']);
+  });
+
+  /**
+   * Drag from the center of the game area, without selecting anything first.
+   * @param {gdjs.InGameEditor} inGameEditor
+   */
+  const dragFromCenter = (inGameEditor) => {
+    const runtimeGame = inGameEditor.getRuntimeGame();
+    const inputManager = runtimeGame.getInputManager();
+    const centerX = runtimeGame.getGameResolutionWidth() / 2;
+    const centerY = runtimeGame.getGameResolutionHeight() / 2;
+    inputManager.onMouseMove(centerX, centerY);
+    runFrame(inGameEditor);
+    inputManager.onMouseButtonPressed(0);
+    runFrame(inGameEditor);
+    inputManager.onMouseMove(centerX + 100, centerY + 100);
+    runFrame(inGameEditor);
+    inputManager.onMouseButtonReleased(0);
+    runFrame(inGameEditor);
+  };
+
+  /** @param {gdjs.InGameEditor} inGameEditor */
+  const getSpriteX = (inGameEditor) => {
+    const editedInstanceContainer = inGameEditor.getEditedInstanceContainer();
+    if (!editedInstanceContainer) throw new Error('No scene is edited.');
+    return editedInstanceContainer.getObjects('Sprite')[0].getX();
+  };
+
+  it('moves the 2D object dragged in the 2D editor', async () => {
+    const inGameEditor = await createInGameEditor(
+      [createInstanceDataAtCenter('Sprite')],
+      { editorMode: '2d-editor' }
+    );
+
+    dragFromCenter(inGameEditor);
+
+    expect(getSpriteX(inGameEditor)).to.be.greaterThan(350);
+  });
+
+  it('moves no 2D object of a locked layer dragged in the 2D editor', async () => {
+    const inGameEditor = await createInGameEditor(
+      [createInstanceDataAtCenter('Sprite')],
+      { editorMode: '2d-editor', isLayerLocked: true }
+    );
+
+    dragFromCenter(inGameEditor);
+
+    expect(getSpriteX(inGameEditor)).to.be(350);
+    expect(getSelectedObjectNames(inGameEditor)).to.eql([]);
+  });
+
+  it('selects the object dragged in from the objects list', async () => {
+    const inGameEditor = await createInGameEditor(
+      [createInstanceDataAtCenter('Sprite')],
+      { editorMode: '2d-editor' }
+    );
+    clickAtCenter(inGameEditor);
+
+    for (const dropped of [false, true]) {
+      inGameEditor.dragNewInstance({
+        name: 'Cube',
+        dropped,
+        isAltPressed: false,
+      });
+      runFrame(inGameEditor);
+    }
+
+    expect(getSelectedObjectNames(inGameEditor)).to.eql(['Cube']);
+  });
+
+  it('shows the 3D selection box of an object selected in the 2D editor after switching to the 3D editor', async () => {
+    const inGameEditor = await createInGameEditor(
+      [createInstanceDataAtCenter('Cube')],
+      { editorMode: '2d-editor' }
+    );
+    clickAtCenter(inGameEditor);
+
+    // Move the cursor away from the cube to not hover it.
+    inGameEditor.getRuntimeGame().getInputManager().onMouseMove(0, 0);
+    runFrame(inGameEditor);
+    const sceneData = createSceneData([], { editorMode: '3d-editor' });
+    inGameEditor.updateInstancesEditorSettings(sceneData.uiSettings);
+    runFrame(inGameEditor);
+
+    const editedInstanceContainer = inGameEditor.getEditedInstanceContainer();
+    if (!editedInstanceContainer) throw new Error('No scene is edited.');
+    const cube3DObject = editedInstanceContainer
+      .getObjects('Cube')[0]
+      .get3DRendererObject();
+    const threeGroup = editedInstanceContainer
+      .getLayer('')
+      .getRenderer()
+      .getThreeGroup();
+    if (!threeGroup) throw new Error('The layer has no 3D rendering.');
+    let cubeBoxes3DCount = 0;
+    let boxes2DCount = 0;
+    threeGroup.traverse((object3D) => {
+      if (
+        object3D instanceof THREE.BoxHelper &&
+        object3D.object === cube3DObject
+      ) {
+        cubeBoxes3DCount++;
+      }
+      if (object3D instanceof gdjs.InGameEditor.ThreeSquare) boxes2DCount++;
+    });
+    expect(cubeBoxes3DCount).to.be(1);
+    expect(boxes2DCount).to.be(0);
+  });
+
+  it('adds no placeholder when an object unknown to the game is dragged in', async () => {
+    const inGameEditor = await createInGameEditor(
+      [createInstanceDataAtCenter('Sprite')],
+      { editorMode: '2d-editor' }
+    );
+
+    // Like an object just created or renamed in the editor, before the game
+    // is reloaded with it.
+    for (const dropped of [false, true]) {
+      inGameEditor.dragNewInstance({
+        name: 'NotReloadedYet',
+        dropped,
+        isAltPressed: false,
+      });
+      runFrame(inGameEditor);
+    }
+
+    const editedInstanceContainer = inGameEditor.getEditedInstanceContainer();
+    if (!editedInstanceContainer) throw new Error('No scene is edited.');
+    expect(
+      editedInstanceContainer
+        .getAdhocListOfAllInstances()
+        .map((object) => object.getName())
+    ).to.eql(['Sprite']);
+  });
+
+  it('adds an instance at the center of the view part not covered by the editor panels', async () => {
+    const inGameEditor = await createInGameEditor([], {
+      editorMode: '2d-editor',
+    });
+    const runtimeGame = inGameEditor.getRuntimeGame();
+    const inputManager = runtimeGame.getInputManager();
+    const width = runtimeGame.getGameResolutionWidth();
+    const height = runtimeGame.getGameResolutionHeight();
+    // Like a panel covering the right half of the game frame.
+    inGameEditor.setVisibleScreenArea({ minX: 0, minY: 0, maxX: 0.5, maxY: 1 });
+    inputManager.onMouseMove(width / 4, height / 2);
+    const visibleAreaCenter = inGameEditor._getProjectedCursor();
+    if (!visibleAreaCenter) throw new Error('The center is not on the plane.');
+    // Like the cursor over the objects list, outside the game frame.
+    inputManager.onMouseMove(width, 0);
+
+    inGameEditor.addNewInstanceInVisibleArea('Sprite', 'center');
+    runFrame(inGameEditor);
+
+    const [sprite] = inGameEditor.getSelectedObjects();
+    expect(sprite.getName()).to.be('Sprite');
+    expect(sprite.getX()).to.be(Math.round(visibleAreaCenter[0]));
+    expect(sprite.getY()).to.be(Math.round(visibleAreaCenter[1]));
+    expect([inputManager.getCursorX(), inputManager.getCursorY()]).to.eql([
+      width,
+      0,
+    ]);
+  });
+
+  it('draws a 2D grid covering the view when its cells are not square', async () => {
+    const inGameEditor = await createInGameEditor([], {
+      editorMode: '2d-editor',
+    });
+    const sceneData = createSceneData([], { editorMode: '2d-editor' });
+    inGameEditor.updateInstancesEditorSettings({
+      ...sceneData.uiSettings,
+      grid: true,
+      gridWidth: 10,
+      gridHeight: 100,
+    });
+    runFrame(inGameEditor);
+
+    const runtimeGame = inGameEditor.getRuntimeGame();
+    const editorGrid = inGameEditor.getEditorGrid();
+    const gridWidthOnScreen =
+      editorGrid.divisionsCount *
+      editorGrid.gridWidth *
+      inGameEditor.getZoomFactor();
+    expect(gridWidthOnScreen).to.be.greaterThan(
+      runtimeGame.getGameResolutionWidth()
+    );
+  });
+
+  describe('with the mouse released outside of the canvas', () => {
+    /** @param {gdjs.InGameEditor} inGameEditor */
+    const bindMouseEvents = (inGameEditor) => {
+      const runtimeGame = inGameEditor.getRuntimeGame();
+      runtimeGame
+        .getRenderer()
+        .bindStandardEvents(runtimeGame.getInputManager(), window, document);
+    };
+
+    /** @param {string} type */
+    const dispatchMouseEventOnPageButton = (type) => {
+      const pageButton = document.createElement('button');
+      document.body.appendChild(pageButton);
+      pageButton.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, button: 0 })
+      );
+      pageButton.remove();
+    };
+
+    it('keeps the selection when a button outside of the canvas is clicked', async () => {
+      const inGameEditor = await createInGameEditor([
+        createInstanceDataAtCenter('Cube'),
+      ]);
+      bindMouseEvents(inGameEditor);
+      clickAtCenter(inGameEditor);
+      const inputManager = inGameEditor.getRuntimeGame().getInputManager();
+      inputManager.onMouseMove(10, 10);
+      runFrame(inGameEditor);
+
+      dispatchMouseEventOnPageButton('mousedown');
+      dispatchMouseEventOnPageButton('mouseup');
+      runFrame(inGameEditor);
+
+      expect(getSelectedObjectNames(inGameEditor)).to.eql(['Cube']);
+    });
+
+    it('ends a drag released outside of the canvas', async () => {
+      const inGameEditor = await createInGameEditor([]);
+      bindMouseEvents(inGameEditor);
+      const inputManager = inGameEditor.getRuntimeGame().getInputManager();
+      inputManager.onMouseButtonPressed(0);
+      runFrame(inGameEditor);
+
+      dispatchMouseEventOnPageButton('mouseup');
+
+      expect(inputManager.isMouseButtonPressed(0)).to.be(false);
+    });
+  });
+
+  /**
+   * @param {gdjs.InGameEditor} inGameEditor
+   * @returns {Array<unknown>} The context menus opened by the editor.
+   */
+  const recordOpenedContextMenus = (inGameEditor) => {
+    /** @type {Array<unknown>} */
+    const openedContextMenus = [];
+    class TestDebuggerClient extends gdjs.AbstractDebuggerClient {
+      /** @param {string} message */
+      _sendMessage(message) {
+        const parsedMessage = JSON.parse(message);
+        if (parsedMessage.command === 'openContextMenu') {
+          openedContextMenus.push(parsedMessage.payload);
+        }
+      }
+    }
+    const runtimeGame = inGameEditor.getRuntimeGame();
+    // Not loaded in the tests: the client creates one.
+    const InGameDebugger = gdjs.InGameDebugger;
+    // @ts-ignore
+    gdjs.InGameDebugger = class {};
+    runtimeGame._debuggerClient = new TestDebuggerClient(runtimeGame);
+    gdjs.InGameDebugger = InGameDebugger;
+    return openedContextMenus;
+  };
+
+  /**
+   * @param {gdjs.InGameEditor} inGameEditor
+   * @param {() => void} whilePressed
+   */
+  const rightClickAtCenter = (inGameEditor, whilePressed) => {
+    const runtimeGame = inGameEditor.getRuntimeGame();
+    const inputManager = runtimeGame.getInputManager();
+    inputManager.onMouseMove(
+      runtimeGame.getGameResolutionWidth() / 2,
+      runtimeGame.getGameResolutionHeight() / 2
+    );
+    runFrame(inGameEditor);
+    inputManager.onMouseButtonPressed(1);
+    runFrame(inGameEditor);
+    whilePressed();
+    inputManager.onMouseButtonReleased(1);
+    runFrame(inGameEditor);
+  };
+
+  for (const editorMode of /** @type {const} */ (['2d-editor', '3d-editor'])) {
+    it(`opens the context menu on a right click (${editorMode})`, async () => {
+      const inGameEditor = await createInGameEditor([], { editorMode });
+      const openedContextMenus = recordOpenedContextMenus(inGameEditor);
+
+      rightClickAtCenter(inGameEditor, () => {});
+
+      expect(openedContextMenus.length).to.be(1);
+    });
+  }
+
+  it('does not open the context menu after rotating the camera back to where it was with the right button', async () => {
+    const inGameEditor = await createInGameEditor([], {
+      editorMode: '3d-editor',
+    });
+    const openedContextMenus = recordOpenedContextMenus(inGameEditor);
+    const runtimeGame = inGameEditor.getRuntimeGame();
+    const inputManager = runtimeGame.getInputManager();
+    const centerX = runtimeGame.getGameResolutionWidth() / 2;
+    const centerY = runtimeGame.getGameResolutionHeight() / 2;
+
+    rightClickAtCenter(inGameEditor, () => {
+      for (const offsetX of [50, 100, 150, 100, 50, 0]) {
+        inputManager.onMouseMove(centerX + offsetX, centerY);
+        runFrame(inGameEditor);
+      }
+    });
+
+    expect(openedContextMenus.length).to.be(0);
+  });
+
+  it('does not open the context menu after the camera moved while the right button was held', async () => {
+    const inGameEditor = await createInGameEditor([], {
+      editorMode: '3d-editor',
+    });
+    const openedContextMenus = recordOpenedContextMenus(inGameEditor);
+    const inputManager = inGameEditor.getRuntimeGame().getInputManager();
+
+    rightClickAtCenter(inGameEditor, () => {
+      // Like flying with the keyboard: the camera moves, not the cursor.
+      inputManager.onMouseWheel(-100, 0, 0);
+      runFrame(inGameEditor);
+    });
+
+    expect(openedContextMenus.length).to.be(0);
+  });
+
+  describe('with fingers', () => {
+    /** @type {any} */
+    let clock = null;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ toFake: ['Date'] });
+    });
+
+    afterEach(() => {
+      clock.restore();
+      clock = null;
+    });
+
+    it('unselects the objects with a tap on an empty space', async () => {
+      const inGameEditor = await createInGameEditor(
+        [createInstanceDataAtCenter('Sprite')],
+        { editorMode: '2d-editor' }
+      );
+      clickAtCenter(inGameEditor);
+      const inputManager = inGameEditor.getRuntimeGame().getInputManager();
+
+      inputManager.onTouchStart(0, 20, 20);
+      runFrame(inGameEditor);
+      runFrame(inGameEditor);
+      inputManager.onTouchEnd(0);
+      runFrame(inGameEditor);
+
+      expect(getSelectedObjectNames(inGameEditor)).to.eql([]);
+    });
+
+    it('keeps the selection after moving the view with 2 fingers', async () => {
+      const inGameEditor = await createInGameEditor(
+        [createInstanceDataAtCenter('Sprite')],
+        { editorMode: '2d-editor' }
+      );
+      clickAtCenter(inGameEditor);
+      const inputManager = inGameEditor.getRuntimeGame().getInputManager();
+
+      inputManager.onMouseMove(20, 20);
+      runFrame(inGameEditor);
+
+      // Fingers spreading then coming back where they started.
+      inputManager.onTouchStart(0, 120, 20);
+      inputManager.onTouchStart(1, 20, 20);
+      runFrame(inGameEditor);
+      inputManager.onTouchMove(0, 140, 20);
+      inputManager.onTouchMove(1, 0, 20);
+      runFrame(inGameEditor);
+      inputManager.onTouchMove(0, 120, 20);
+      inputManager.onTouchMove(1, 20, 20);
+      runFrame(inGameEditor);
+      inputManager.onTouchEnd(1);
+      runFrame(inGameEditor);
+      inputManager.onTouchEnd(0);
+      runFrame(inGameEditor);
+      runFrame(inGameEditor);
+
+      expect(getSelectedObjectNames(inGameEditor)).to.eql(['Sprite']);
+    });
+
+    it('stops moving the dragged object when a 2nd finger moves the view', async () => {
+      const inGameEditor = await createInGameEditor(
+        [createInstanceDataAtCenter('Sprite')],
+        { editorMode: '2d-editor' }
+      );
+      const runtimeGame = inGameEditor.getRuntimeGame();
+      const inputManager = runtimeGame.getInputManager();
+      const centerX = runtimeGame.getGameResolutionWidth() / 2;
+      const centerY = runtimeGame.getGameResolutionHeight() / 2;
+
+      inputManager.onTouchStart(0, centerX, centerY);
+      runFrame(inGameEditor);
+      clock.tick(200);
+      inputManager.onTouchMove(0, centerX + 100, centerY);
+      runFrame(inGameEditor);
+      const draggedSpriteX = getSpriteX(inGameEditor);
+      inputManager.onTouchStart(1, centerX - 200, centerY);
+      runFrame(inGameEditor);
+      inputManager.onTouchMove(0, centerX + 120, centerY);
+      inputManager.onTouchMove(1, centerX - 180, centerY);
+      runFrame(inGameEditor);
+      inputManager.onTouchEnd(1);
+      inputManager.onTouchEnd(0);
+      runFrame(inGameEditor);
+
+      expect(draggedSpriteX).to.be.greaterThan(350);
+      expect(getSpriteX(inGameEditor)).to.be(draggedSpriteX);
+    });
   });
 });

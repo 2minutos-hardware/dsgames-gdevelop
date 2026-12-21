@@ -11,6 +11,8 @@ namespace gdjs {
     aet: float;
     ap: boolean;
     cfd: float;
+    ti: string;
+    opa: float;
   };
 
   type Model3DObjectNetworkSyncData = Object3DNetworkSyncData &
@@ -45,6 +47,8 @@ namespace gdjs {
       crossfadeDuration: float;
       isCastingShadow: boolean;
       isReceivingShadow: boolean;
+      /** The default tint, as "R;G;B". Missing when it's white. */
+      tint?: string;
     };
   }
 
@@ -75,7 +79,7 @@ namespace gdjs {
    */
   export class Model3DRuntimeObject
     extends gdjs.RuntimeObject3D
-    implements gdjs.Animatable
+    implements gdjs.Animatable, gdjs.OpacityHandler
   {
     _renderer: gdjs.Model3DRuntimeObjectRenderer;
 
@@ -113,6 +117,8 @@ namespace gdjs {
     _crossfadeDuration: float = 0;
     _isCastingShadow: boolean = true;
     _isReceivingShadow: boolean = true;
+    _tint: string = '255;255;255';
+    _opacity: float = 255;
     _data: Model3DObjectData;
 
     constructor(
@@ -138,6 +144,7 @@ namespace gdjs {
         objectData.content.materialType
       );
       this._crossfadeDuration = objectData.content.crossfadeDuration || 0;
+      this._tint = objectData.content.tint || '255;255;255';
 
       this.setIsCastingShadow(objectData.content.isCastingShadow);
       this.setIsReceivingShadow(objectData.content.isReceivingShadow);
@@ -154,12 +161,45 @@ namespace gdjs {
      */
     private onModelChanged(objectData: Model3DObjectData) {
       this._updateModel(objectData);
-      if (this._animations.length > 0) {
-        this._renderer.playAnimation(
-          this._animations[0].source,
-          this._animations[0].loop,
-          true
-        );
+      this._playCurrentAnimation();
+    }
+
+    private _playCurrentAnimation() {
+      if (this._currentAnimationIndex >= this._animations.length) {
+        this._currentAnimationIndex = 0;
+      }
+      const animation = this._animations[this._currentAnimationIndex];
+      if (!animation) {
+        return;
+      }
+      this._renderer.playAnimation(animation.source, animation.loop, true);
+      if (this._animationPaused) {
+        this._renderer.pauseAnimation();
+      }
+    }
+
+    override extraInitializationFromInitialInstance(
+      initialInstanceData: InstanceData
+    ) {
+      super.extraInitializationFromInitialInstance(initialInstanceData);
+      this.setOpacity(
+        initialInstanceData.opacity === undefined
+          ? 255
+          : initialInstanceData.opacity
+      );
+      const animationData = initialInstanceData.numberProperties
+        ? initialInstanceData.numberProperties.find(
+            (data) => data.name === 'animation'
+          )
+        : null;
+      const animationIndex = animationData ? animationData.value | 0 : 0;
+      if (
+        animationIndex !== this._currentAnimationIndex &&
+        animationIndex >= 0 &&
+        animationIndex < this._animations.length
+      ) {
+        this._currentAnimationIndex = animationIndex;
+        this._playCurrentAnimation();
       }
     }
 
@@ -215,6 +255,9 @@ namespace gdjs {
       ) {
         this.onModelChanged(newObjectData);
       }
+      if (oldObjectData.content.tint !== newObjectData.content.tint) {
+        this.setColor(newObjectData.content.tint || '255;255;255');
+      }
       if (
         oldObjectData.content.isCastingShadow !==
         newObjectData.content.isCastingShadow
@@ -228,20 +271,17 @@ namespace gdjs {
         this.setIsReceivingShadow(newObjectData.content.isReceivingShadow);
       }
       if (this.getInstanceContainer().getGame().isInGameEdition()) {
-        const oldDefaultAnimationSource =
-          this._animations.length > 0 ? this._animations[0].source : null;
+        const oldAnimation = this._animations[this._currentAnimationIndex];
         this._animations = newObjectData.content.animations;
-        const newDefaultAnimationSource =
-          this._animations.length > 0 ? this._animations[0].source : null;
+        if (this._currentAnimationIndex >= this._animations.length) {
+          this._currentAnimationIndex = 0;
+        }
+        const newAnimation = this._animations[this._currentAnimationIndex];
         if (
-          newDefaultAnimationSource &&
-          oldDefaultAnimationSource !== newDefaultAnimationSource
+          newAnimation &&
+          (!oldAnimation || oldAnimation.source !== newAnimation.source)
         ) {
-          this._renderer.playAnimation(
-            newDefaultAnimationSource,
-            this._animations[0].loop,
-            true
-          );
+          this._playCurrentAnimation();
         }
       }
       return true;
@@ -261,6 +301,8 @@ namespace gdjs {
         aet: this.getAnimationElapsedTime(),
         ap: this._animationPaused,
         cfd: this._crossfadeDuration,
+        ti: this._tint,
+        opa: this._opacity,
       };
     }
 
@@ -298,6 +340,12 @@ namespace gdjs {
       }
       if (networkSyncData.cfd !== undefined) {
         this._crossfadeDuration = networkSyncData.cfd;
+      }
+      if (networkSyncData.ti !== undefined) {
+        this.setColor(networkSyncData.ti);
+      }
+      if (networkSyncData.opa !== undefined) {
+        this.setOpacity(networkSyncData.opa);
       }
     }
 
@@ -415,6 +463,50 @@ namespace gdjs {
      */
     hasAnimationEnded(): boolean {
       return this._renderer.hasAnimationEnded();
+    }
+
+    /**
+     * Change the tint of the model, multiplied with its colors.
+     * @param tint The new tint, as "R;G;B" or "#RRGGBB". White keeps the
+     * original colors.
+     */
+    setColor(tint: string): void {
+      if (this._tint === tint) {
+        return;
+      }
+      this._tint = tint;
+      this._renderer.updateTintAndOpacity();
+    }
+
+    /**
+     * Get the tint of the model.
+     * @return The tint, as "R;G;B" (or as it was set).
+     */
+    getColor(): string {
+      return this._tint;
+    }
+
+    /**
+     * Change the opacity of the model. Below 255, the model is faded with a
+     * dithering: it stays drawn as an opaque object.
+     * @param opacity The new opacity, between 0 (invisible) and 255 (opaque).
+     */
+    setOpacity(opacity: float): void {
+      const clampedOpacity = Math.min(255, Math.max(0, opacity));
+      if (this._opacity === clampedOpacity) {
+        return;
+      }
+      this._opacity = clampedOpacity;
+      this._renderer.updateTintAndOpacity();
+    }
+
+    getOpacity(): float {
+      return this._opacity;
+    }
+
+    override onDestroyed(): void {
+      super.onDestroyed();
+      this._renderer.onDestroyed();
     }
 
     setIsCastingShadow(value: boolean): void {

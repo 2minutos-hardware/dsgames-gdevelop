@@ -146,10 +146,9 @@ namespace gdjs {
     gdevelopResourceToken?: string;
 
     /**
-     * Check if, in some exceptional cases, we allow authentication
-     * to be done through a iframe.
-     * This is usually discouraged as the user can't verify that the authentication
-     * window is a genuine one. It's only to be used in trusted contexts.
+     * True if the preview runs in the GDevelop mobile app: the editor then opens
+     * the player authentication window for the game.
+     * The name dates from when this was done with an iframe inside the game.
      */
     allowAuthenticationUsingIframeForPreview?: boolean;
 
@@ -188,6 +187,17 @@ namespace gdjs {
   };
 
   /**
+   * Displayed while assets are loaded: the game loading screen, or the
+   * loading indicator of the in-game editor.
+   */
+  export interface LoadingScreen {
+    setPercent(percent: float): void;
+    /** @returns true if something was rendered in the game canvas. */
+    renderIfNeeded(): boolean;
+    unload(): Promise<void>;
+  }
+
+  /**
    * Represents a game being played.
    * @category Core Engine > Game
    */
@@ -222,7 +232,7 @@ namespace gdjs {
      * Game loop management (see startGameLoop method)
      */
     _renderer: RuntimeGameRenderer;
-    _displayedLoadingScreen: gdjs.LoadingScreenRenderer | null = null;
+    _displayedLoadingScreen: LoadingScreen | null = null;
     _sessionId: string | null;
     _playerId: string | null;
     _watermark: watermark.RuntimeWatermark;
@@ -1230,13 +1240,15 @@ namespace gdjs {
       // the assets are loaded.
       const wasPaused = this._paused;
       this.pause(true);
-      const loadingScreen = new gdjs.LoadingScreenRenderer(
-        this.getRenderer(),
-        this._resourcesLoader.getImageManager(),
-        this._data.properties.loadingScreen,
-        this._data.properties.watermark.showWatermark,
-        isFirstScene
-      );
+      const loadingScreen = this._isInGameEdition
+        ? new gdjs.InGameEditor.LoadingIndicator(this.getRenderer())
+        : new gdjs.LoadingScreenRenderer(
+            this.getRenderer(),
+            this._resourcesLoader.getImageManager(),
+            this._data.properties.loadingScreen,
+            this._data.properties.watermark.showWatermark,
+            isFirstScene
+          );
       this._displayedLoadingScreen = loadingScreen;
 
       const onProgress = async (count: integer, total: integer) => {

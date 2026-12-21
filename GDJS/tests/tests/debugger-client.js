@@ -186,4 +186,65 @@ describe('gdjs.AbstractDebuggerClient.sendRuntimeGameDump', function () {
       },
     });
   });
+
+  it('keeps variables named like an excluded key (e.g. "owner")', function () {
+    const runtimeGame = gdjs.getPixiRuntimeGame();
+    const variables = runtimeGame.getVariables();
+    variables.get('owner').setString('Player 1');
+    variables.get('MyStructure').getChild('owner').setNumber(2);
+    // @ts-ignore - simulate a behavior referencing its owner, which must still be excluded.
+    runtimeGame.__behaviorSample = { owner: { name: 'Player' } };
+
+    let message = '';
+    gdjs.AbstractDebuggerClient.prototype.sendRuntimeGameDump.call({
+      _runtimegame: runtimeGame,
+      _sendMessage: (sentMessage) => {
+        message = sentMessage;
+      },
+    });
+
+    const payload = JSON.parse(message).payload;
+    const serializedVariables = payload._variables._variables.items;
+    expect(serializedVariables.owner._str).to.be('Player 1');
+    expect(serializedVariables.MyStructure._children.owner._value).to.be(2);
+    expect(payload.__behaviorSample).to.eql({
+      owner: '[Removed from the debugger]',
+    });
+  });
+});
+
+describe('gdjs.AbstractDebuggerClient._reportCrash', function () {
+  it('sends no scene name when the in-game editor has no scene', async function () {
+    // An in-game editor that has not loaded a scene yet.
+    const runtimeGame = new gdjs.RuntimeGame(gdjs.createProjectData({}), {
+      initialRuntimeGameStatus: {
+        isPaused: true,
+        isInGameEdition: true,
+        sceneName: null,
+        injectedExternalLayoutName: null,
+        skipCreatingInstancesFromScene: false,
+        eventsBasedObjectType: null,
+        eventsBasedObjectVariantName: null,
+        editorId: null,
+      },
+    });
+    // Set by exported games, and read for the game id.
+    const previousProjectData = gdjs.projectData;
+    gdjs.projectData = runtimeGame.getGameData();
+
+    let message = '';
+    await gdjs.AbstractDebuggerClient.prototype._reportCrash.call(
+      {
+        _runtimegame: runtimeGame,
+        _sendMessage: (sentMessage) => {
+          message = sentMessage;
+        },
+      },
+      new Error('Some error')
+    );
+    gdjs.projectData = previousProjectData;
+    runtimeGame.dispose(true);
+
+    expect(JSON.parse(message).payload.gameState.sceneNames).to.eql([]);
+  });
 });
