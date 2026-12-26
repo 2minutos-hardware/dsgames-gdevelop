@@ -1,6 +1,6 @@
 dsgames-gdevelop is the Gdevelop integration for DSGAMES.
 
-[![DSGAMES-Gdevelop](https://img.shields.io/badge/GDevelop_Fork-5.7.290-blue)](https://github.com/4ian/GDevelop)
+[![DSGAMES GDevelop](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2F2minutos-hardware%2Fdsgames-gdevelop%2Fdsgames-fork%2FnewIDE%2Felectron-app%2Fapp%2Fpackage.json&query=%24.version&label=DSGAMES%20GDevelop&color=blue)](https://github.com/2minutos-hardware/dsgames-gdevelop)
 [![GDevelop Official](https://img.shields.io/github/v/release/4ian/GDevelop?label=GDevelop_Official&color=brightgreen)](https://github.com/4ian/GDevelop/releases/latest)
 
 https://games.dosminutos.es/editor/
